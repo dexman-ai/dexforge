@@ -199,3 +199,19 @@ def test_trim_closes_a_steady_state_error_without_overshoot_or_exceeding_its_cap
     assert huge[2] == B.TRIM_MAX_DEG
     # joints that were not moved are never trimmed
     assert B.update_trim([1.0] * 5, target, [9.0] * 5, [False] * 5) == [0.0] * 5
+
+
+def test_pose_error_is_zero_at_the_requested_pose_and_measures_a_shift():
+    q = [0.0, 20.0, -30.0, 10.0, 0.0]
+    target = B.requested_pose(MODEL, q, [0.0, 0.0, 10.0])
+    # the arm is still at q: it is 10 mm short in z, orientation unchanged
+    d, dist, ang = B.pose_error(MODEL, q, target)
+    assert d[2] == pytest.approx(-10.0, abs=1e-6) and abs(d[0]) < 1e-6 and abs(d[1]) < 1e-6
+    assert dist == pytest.approx(10.0, abs=1e-6) and ang < 1e-3
+    # at the planned joint target the error is the IK's own, ~0
+    q_t, perr, _ = B.plan_cartesian(MODEL, q, [0.0, 0.0, 10.0])
+    d, dist, ang = B.pose_error(MODEL, q_t, target)
+    assert dist < 0.05 and ang < 0.1
+    # orientation error: rotate one joint by 5 degrees and the pose error reports about that
+    _, _, ang = B.pose_error(MODEL, [0.0, 20.0, -30.0, 15.0, 0.0], B.requested_pose(MODEL, q, [0.0, 0.0, 0.0]))
+    assert ang == pytest.approx(5.0, abs=0.01)

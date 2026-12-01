@@ -166,6 +166,31 @@ def update_trim(trim_deg, target_deg, present_deg, moved, max_trim=TRIM_MAX_DEG,
     return out
 
 
+def requested_pose(model, q_now_deg, d_mm):
+    """The pose a Cartesian move asks for: the present pose shifted by d_mm, orientation unchanged.
+
+    ``[x, y, z, qx, qy, qz, qw]`` in metres, base frame.
+    """
+    pose = [float(v) for v in model.fk_pose(rad(q_now_deg))]
+    for i in range(3):
+        pose[i] += d_mm[i] / 1000.0
+    return pose
+
+
+def pose_error(model, q_deg, target_pose):
+    """Where the arm is (forward kinematics of ``q_deg``) against ``target_pose``.
+
+    Returns ``(dxyz_mm, distance_mm, angle_deg)``: reached minus requested position, its length, and the
+    angle between the two orientations. ``q_deg`` should be the joint angles the servos report; this is the
+    model's idea of where the tip is, not an independent measurement of it.
+    """
+    reached = [float(v) for v in model.fk_pose(rad(q_deg))]
+    d = [(reached[i] - target_pose[i]) * 1000.0 for i in range(3)]
+    dot = abs(sum(a * b for a, b in zip(reached[3:], target_pose[3:])))  # |q . q'|: q and -q are one rotation
+    angle = math.degrees(2.0 * math.acos(min(1.0, dot)))
+    return d, math.sqrt(sum(x * x for x in d)), angle
+
+
 def plan_cartesian(model, q_now_deg, d_mm, rot_weight=None):
     """Joint target (deg) for moving the TCP by d_mm (x, y, z) with the orientation held; or None.
 
@@ -173,9 +198,7 @@ def plan_cartesian(model, q_now_deg, d_mm, rot_weight=None):
     all six pose DOF, so the orientation error is what you pay for an exactly placed position.
     """
     q = rad(q_now_deg)
-    pose = [float(v) for v in model.fk_pose(q)]  # [x, y, z, qx, qy, qz, qw]; the orientation is kept as it is
-    for i in range(3):
-        pose[i] += d_mm[i] / 1000.0
+    pose = requested_pose(model, q_now_deg, d_mm)
     res = model.ik_project(pose, q) if rot_weight is None else model.ik_project(pose, q, True, rot_weight)
     if res is None:
         return None
@@ -258,7 +281,7 @@ def print_state(model, q_deg):
     print(f"model TCP (base frame, x fwd / y left / z up): x={x:7.1f}  y={y:7.1f}  z={z:7.1f} mm")
 
 
-def execute(robot, model, q_now, q_tgt, speed_dps, assume_yes, trim_on=True):
+def execute(robot, model, q_now, q_tgt, speed_dps, assume_yes, trim_on=True, cart_target=None):
     pts, duration = trajectory(q_now, q_tgt, speed_dps)
     print(f"\nLIVE: {len(pts)} waypoints over {duration:.1f} s at {RATE_HZ:g} Hz.")
     print("Torque will be switched ON and the arm will hold its present pose first. Keep clear of it.")
@@ -311,6 +334,13 @@ def execute(robot, model, q_now, q_tgt, speed_dps, assume_yes, trim_on=True):
     final = read_deg(robot)
     print("done. final joint error vs target (deg): " + "  ".join(f"{n[:5]}={f - t:+.2f}" for n, f, t in zip(ARM, final, q_tgt)))
     print("TCP now (mm): x=%.1f y=%.1f z=%.1f" % tuple(tcp_mm(model, final)))
+    if cart_target is not None:
+        d, dist, ang = pose_error(model, final, cart_target)
+        print(
+            f"requested tip (mm): x={cart_target[0] * 1000:.1f} y={cart_target[1] * 1000:.1f} z={cart_target[2] * 1000:.1f}\n"
+            f"reached tip  (mm): error dx={d[0]:+.2f} dy={d[1]:+.2f} dz={d[2]:+.2f}  |e|={dist:.2f} mm, orientation off {ang:.2f} deg\n"
+            "  (forward kinematics of the servos' joint readback: the model's view, not an independent measurement)"
+        )
     print("Torque is ON: the arm is holding. `release` switches it off (support the arm first).")
     return 0
 
@@ -384,6 +414,7 @@ def main(argv=None) -> int:
         max_step = DEFAULT_MAX_JOINT_STEP_DEG if args.cmd == "joint" else DEFAULT_MAX_MOVE_JOINT_STEP_DEG
         if args.allow_large:
             max_step = 90.0
+        cart_target = None
         if args.cmd == "joint":
             q_tgt = parse_joint_args(args.joints, q_now, args.absolute)
         else:
@@ -394,6 +425,7 @@ def main(argv=None) -> int:
             if plan is None:
                 raise SystemExit("no reachable configuration near this target; nothing to send")
             q_tgt, perr, oerr = plan
+            cart_target = requested_pose(model, q_now, d)
             print(f"\nIK: lands {perr:.2f} mm from the requested point, orientation off by {oerr:.3f} rad")
             if perr > POS_TOL_MM or oerr > ORI_TOL_RAD:
                 raise SystemExit(f"refused: tolerance is {POS_TOL_MM:g} mm / {ORI_TOL_RAD:g} rad")
@@ -411,7 +443,7 @@ def main(argv=None) -> int:
             pts, duration = trajectory(q_now, q_tgt, args.speed_dps)
             print(f"\nDRY RUN: would send {len(pts)} waypoints over {duration:.1f} s. Nothing was sent. Add --live to move.")
             return 0
-        return execute(robot, model, q_now, q_tgt, args.speed_dps, args.yes, trim_on=not args.no_trim)
+        return execute(robot, model, q_now, q_tgt, args.speed_dps, args.yes, trim_on=not args.no_trim, cart_target=cart_target)
     finally:
         if robot is not None:
             robot.bus.disconnect(disable_torque=False)  # never switch the torque off here
