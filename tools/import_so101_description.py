@@ -7,16 +7,11 @@ https://github.com/TheRobotStudio/SO-ARM100 (Apache-2.0), pinned to commit
 (joint zero at the middle of each joint's range). Everything physical comes from upstream:
 kinematics, link masses, centres of mass, inertia tensors, joint limits and meshes.
 
-Three files are produced:
+These are produced:
 
 * ``repos/dexforge-lerobot/rust/src/so101/so101.urdf``: the five-joint arm
   (``shoulder_pan``, ``shoulder_lift``, ``elbow_flex``, ``wrist_flex``, ``wrist_roll``) with
   the gripper jaw folded into ``gripper_link``; the arm the simulator and driver expose.
-* ``repos/dexforge-lerobot/rust/src/drivers/so101_6r/so101_6r.urdf``: the same chain plus one
-  zero-offset *virtual* revolute joint ``virtual_wrist`` (axis x of ``gripper_link``, i.e.
-  perpendicular to the wrist roll) before ``gripper_frame_link``. At q6 = 0 it is exactly the
-  five-joint arm. The ssik / dexforge pipeline only handles full 6R and 7R chains; this
-  embedding is what lets it generate the arm's closed-form IK (``ikgeo.three_parallel``).
 * ``repos/dexforge-lerobot/rust/src/so101/codegen/so101_new_calib.urdf``: the
   unmodified upstream URDF, kept as the independent reference for the Pinocchio tests
   (which therefore include the effect of every change below).
@@ -76,9 +71,7 @@ UPSTREAM = "https://github.com/TheRobotStudio/SO-ARM100"
 SRC_URDF = "Simulation/SO101/so101_new_calib.urdf"
 
 CRATE_SRC = REPO / "repos/dexforge-lerobot/rust/src"
-DRIVERS = CRATE_SRC / "drivers"
 OUT_5R = CRATE_SRC / "so101/so101.urdf"
-OUT_6R = DRIVERS / "so101_6r/so101_6r.urdf"
 OUT_REF = CRATE_SRC / "so101/codegen/so101_new_calib.urdf"
 MESH_OUT = REPO / "tools/meshes/so101"
 MESH_REF = "tools/meshes/so101"  # URDF mesh paths are relative to the repo root
@@ -246,24 +239,6 @@ def attach_meshes(links: dict[str, ET.Element], refs: dict[str, str]) -> None:
         ET.SubElement(g, "mesh", filename=ref)
 
 
-def add_virtual_wrist(root: ET.Element, joints: dict[str, ET.Element], links: dict[str, ET.Element]) -> None:
-    link = ET.Element("link", name="virtual_wrist_link")
-    inr = ET.SubElement(link, "inertial")
-    ET.SubElement(inr, "origin", xyz="0 0 0", rpy="0 0 0")
-    ET.SubElement(inr, "mass", value="1e-9")
-    ET.SubElement(inr, "inertia", ixx="1e-12", ixy="0", ixz="0", iyy="1e-12", iyz="0", izz="1e-12")
-    root.insert(list(root).index(links[EE_LINK]), link)
-    vj = ET.Element("joint", name="virtual_wrist", type="revolute")
-    ET.SubElement(vj, "origin", xyz="0 0 0", rpy="0 0 0")
-    ET.SubElement(vj, "parent", link=FLANGE_LINK)
-    ET.SubElement(vj, "child", link="virtual_wrist_link")
-    ET.SubElement(vj, "axis", xyz="1 0 0")
-    ET.SubElement(vj, "limit", effort="10", velocity="10", lower=repr(-math.pi), upper=repr(math.pi))
-    ee_joint = joints["gripper_frame_joint"]
-    root.insert(list(root).index(ee_joint), vj)
-    ee_joint.find("parent").set("link", "virtual_wrist_link")
-
-
 def header(kind: str, commit: str) -> str:
     return (
         f"Derived from {UPSTREAM} ({SRC_URDF}) at commit {commit}, Apache-2.0.\n"
@@ -332,24 +307,6 @@ def main() -> int:
         "meshes merged per link (tools/meshes/so101). Effort / velocity limits are upstream's CAD placeholders."
     )
     write(ET.ElementTree(root), OUT_5R, header(note5, commit))
-
-    # 6R embedding: same chain without meshes, plus the virtual wrist joint
-    tree6 = ET.parse(OUT_5R)
-    root6 = tree6.getroot()
-    for c in list(root6):
-        if c.tag is ET.Comment:
-            root6.remove(c)
-    links6 = {l.get("name"): l for l in root6.findall("link")}
-    joints6 = {j.get("name"): j for j in root6.findall("joint")}
-    strip_visuals_and_collisions(links6)
-    add_virtual_wrist(root6, joints6, links6)
-    root6.set("name", "so101_6r")
-    note6 = (
-        "SO-ARM101 embedded as a 6R chain for the ssik / dexforge pipeline: the five-joint arm plus a\n"
-        "zero-offset virtual revolute joint (virtual_wrist, axis x of gripper_link) before gripper_frame_link.\n"
-        "At q6 = 0 this is exactly the five-joint arm."
-    )
-    write(ET.ElementTree(root6), OUT_6R, header(note6, commit))
     return 0
 
 

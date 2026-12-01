@@ -1,20 +1,17 @@
-//! Five-joint SO-ARM101 (the physical arm; gripper jaw excluded).
+//! Five-joint SO-ARM101 (the physical arm; gripper jaw excluded), a standalone five-joint model.
 //!
-//! Built on the generated six-joint driver [`so101_6r`](crate::drivers::so101_6r) (the arm plus a virtual
-//! wrist joint, which the ssik pipeline needs). `model.rs` and `arm.rs` are hand-written; see
-//! `model.rs` for how the virtual joint is hidden. `dynamics_*` are generated from `so101.urdf`
-//! by `codegen/generate_dynamics_test_data.py`; `reference_data.*` are generated from the
-//! *unmodified* upstream URDF by `codegen/generate_reference_data.py`.
+//! `generated_dynamics.rs` and `generated_kinematics.rs` are generated from `so101.urdf` by
+//! `codegen/generate_dynamics.py` (the chain comes from `codegen/make_chain.py`); `model.rs`
+//! (numeric IK on top of them), `arm.rs` and `driver.rs` are hand-written. The test data is
+//! generated too and is independent of the code under test: `dynamics_test_data.*` is Pinocchio on
+//! `so101.urdf` (`codegen/generate_dynamics_test_data.py`), and `reference_data.*` is Pinocchio on
+//! the *unmodified* upstream URDF (`codegen/generate_reference_data.py`).
 
 pub mod arm;
 pub mod driver;
+pub mod generated_dynamics;
+pub mod generated_kinematics;
 pub mod model;
-
-/// The generated parity test (`dynamics_parity.rs`) imports `super::generated_dynamics`; this
-/// exposes the five-joint functions under that name so it checks them against Pinocchio.
-pub mod generated_dynamics {
-    pub use super::model::{coriolis, fk, gravity, inverse_dynamics, jacobian, mass_matrix, DOF};
-}
 
 /// The entry points every arm module exposes (`fk`, `solve`, `TolerancePolicy`), so generic
 /// consumers such as the simulator bindings treat this arm like the scaffolded ones. `solve`

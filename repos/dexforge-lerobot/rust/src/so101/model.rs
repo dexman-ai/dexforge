@@ -2,26 +2,22 @@
 //!
 //! The SO-ARM101 arm has five actuated joints (shoulder pan, shoulder lift,
 //! elbow flex, wrist flex, wrist roll); the gripper jaw is a separate actuator.
-//! The ssik / dexforge pipeline only handles full 6R and 7R chains, so the
-//! generated driver [`so101_6r`](crate::drivers::so101_6r) models the arm plus
-//! **one zero-offset virtual revolute joint** (`virtual_wrist`, axis
-//! perpendicular to the wrist-roll axis) appended after the wrist roll. At
-//! `q6 = 0` that 6R chain is *exactly* the physical 5R arm.
 //!
-//! This module hides the virtual joint:
-//!
-//! * [`fk`], [`jacobian`] and the dynamics are the 6R functions evaluated at
-//!   `q6 = 0`, restricted to the five real joints. Because the virtual joint is
-//!   held stationary (`q6 = qd6 = qdd6 = 0`), taking the leading 5x5 block of
-//!   `M(q)` and the first five entries of `g`, `C qd` and `tau` is exact.
-//! * [`solve`] runs the 6R closed form, pins each candidate's virtual joint to
-//!   zero and polishes the five real joints with a bounded masked
-//!   Levenberg-Marquardt step (analytic Jacobian), then keeps a candidate only
-//!   if the FK residual closes within `policy.subproblem_numerical`. That
-//!   closure *is* the reachability test: the arm only reaches poses that a 6R
-//!   solution reaches with `q6 = 0`. Like every other arm, the strictness is the
-//!   tolerance policy's: the default (`1e-5`) accepts exact poses, and a caller
-//!   that can live with millimetres passes a looser `subproblem_numerical`.
+//! * [`fk`], [`jacobian`] and the dynamics are the generated five-joint kernels in
+//!   [`generated_dynamics`](super::generated_dynamics), derived symbolically from `so101.urdf` by
+//!   `codegen/generate_dynamics.py` (the chain comes from `codegen/make_chain.py`). Nothing here
+//!   is derived from a six-joint model.
+//! * There is no closed-form IK generator for a five-joint arm (ssik handles 6R and 7R chains), so
+//!   [`solve`] is numeric: each of a few starting configurations is polished with a bounded
+//!   Levenberg-Marquardt fit (analytic Jacobian), and the fits whose FK closes within
+//!   `policy.subproblem_numerical` are the solutions. The starts are *aimed* at the target from an
+//!   approximate model of the arm's geometry (see [`aimed_starts`]): the arm is a pan joint, a planar
+//!   three-link chain and a roll, so a pose is reached with the elbow up or down, and each aimed
+//!   start lands within about a centimetre of one of those. That closure *is* the reachability test: a
+//!   pose the arm cannot reach does not close from any start. Like every other arm, the strictness is
+//!   the tolerance policy's: the default (`1e-5`) accepts exact poses, and a caller that can live
+//!   with millimetres passes a looser `subproblem_numerical`. Unlike a closed form it cannot *prove*
+//!   it found every branch; the tests compare it with a brute-force search from many random starts.
 //! * [`solve_nearest`] is the nearest-reachable counterpart. The 5R arm cannot
 //!   reach arbitrary SE(3) poses (a target from a camera or a teleop device is
 //!   almost never exactly reachable), so it returns the closest reachable
@@ -39,7 +35,7 @@ use dexhal::math::kinematics::{lm_refine_masked_analytic, residual_columns};
 use dexhal::math::ssik_core::wrap_to_pi;
 use dexhal::math::{JointLimit, Pose, TolerancePolicy};
 
-use crate::drivers::so101_6r::{generated_dynamics as dynx, ik_solver as ik6};
+use super::generated_dynamics as dynx;
 
 #[cfg(test)]
 extern crate std;
@@ -51,14 +47,14 @@ mod reference_data;
 /// Number of real (actuated, non-gripper) joints.
 pub const DOF: usize = 5;
 
-/// Capacity of the IK solution array (inherited from the 6R closed form).
+/// Capacity of the IK solution array.
 pub const MAX_SOLUTIONS: usize = 16;
 
 /// Base link of the kinematic chain.
-pub const BASE_LINK: &str = ik6::BASE_LINK;
+pub const BASE_LINK: &str = "base_link";
 
 /// End-effector link (`gripper_frame_link`).
-pub const EE_LINK: &str = ik6::EE_LINK;
+pub const EE_LINK: &str = "gripper_frame_link";
 
 /// URDF names of the actuated joints, base to flange.
 pub const JOINT_NAMES: [&str; DOF] = [
@@ -90,20 +86,10 @@ pub const JOINT_LIMITS: [JointLimit; DOF] = [
     Some((-2.74385, 2.84121)),
 ];
 
-/// Indices of the real joints inside the six-joint vector.
-const REAL: [usize; 5] = [0, 1, 2, 3, 4];
+/// All five joints are free in every fit.
+const FREE: [usize; 5] = [0, 1, 2, 3, 4];
 
 const TWO_PI: f64 = 2.0 * PI;
-
-#[inline]
-fn lift(q: &[f64; 5]) -> [f64; 6] {
-    [q[0], q[1], q[2], q[3], q[4], 0.0]
-}
-
-#[inline]
-fn lift_rate(qd: &[f64; 5]) -> [f64; 6] {
-    [qd[0], qd[1], qd[2], qd[3], qd[4], 0.0]
-}
 
 // ---------------------------------------------------------------------------
 // Kinematics
@@ -111,62 +97,46 @@ fn lift_rate(qd: &[f64; 5]) -> [f64; 6] {
 
 /// Forward kinematics: pose of `gripper_frame_link` in `base_link`.
 pub fn fk(q: &[f64; 5]) -> Pose {
-    ik6::fk(&lift(q))
+    let t = dynx::fk(q);
+    Pose::from_fn(|r, c| t[r][c])
 }
 
 /// Geometric Jacobian `[Jv; Jw]` (6 x 5) of the end-effector frame.
 pub fn jacobian(q: &[f64; 5]) -> [[f64; 5]; 6] {
-    let j = dynx::jacobian(&lift(q));
-    let mut out = [[0.0; 5]; 6];
-    for r in 0..6 {
-        for c in 0..5 {
-            out[r][c] = j[r][c];
-        }
-    }
-    out
+    dynx::jacobian(q)
 }
 
 // ---------------------------------------------------------------------------
-// Dynamics (virtual joint held at q6 = 0, qd6 = qdd6 = 0)
+// Dynamics
 // ---------------------------------------------------------------------------
 
 /// Gravity holding torque for a base-frame gravity vector `g`.
 pub fn gravity(q: &[f64; 5], g: &[f64; 3]) -> [f64; 5] {
-    let t = dynx::gravity(&lift(q), g);
-    [t[0], t[1], t[2], t[3], t[4]]
+    dynx::gravity(q, g)
 }
 
 /// Joint-space inertia matrix `M(q)` (5 x 5).
 pub fn mass_matrix(q: &[f64; 5]) -> [[f64; 5]; 5] {
-    let m = dynx::mass_matrix(&lift(q));
-    let mut out = [[0.0; 5]; 5];
-    for r in 0..5 {
-        for c in 0..5 {
-            out[r][c] = m[r][c];
-        }
-    }
-    out
+    dynx::mass_matrix(q)
 }
 
 /// Velocity-product torque `C(q, qd) qd`.
 pub fn coriolis(q: &[f64; 5], qd: &[f64; 5]) -> [f64; 5] {
-    let t = dynx::coriolis(&lift(q), &lift_rate(qd));
-    [t[0], t[1], t[2], t[3], t[4]]
+    dynx::coriolis(q, qd)
 }
 
 /// Feed-forward torque `M qdd + C qd + g`.
 pub fn inverse_dynamics(q: &[f64; 5], qd: &[f64; 5], qdd: &[f64; 5], g: &[f64; 3]) -> [f64; 5] {
-    let t = dynx::inverse_dynamics(&lift(q), &lift_rate(qd), &lift_rate(qdd), g);
-    [t[0], t[1], t[2], t[3], t[4]]
+    dynx::inverse_dynamics(q, qd, qdd, g)
 }
 
 // ---------------------------------------------------------------------------
 // Inverse kinematics
 // ---------------------------------------------------------------------------
 
-/// 12-vector pose residual `[vec(R(q) - R_t); t(q) - t_t]` of the six-joint chain.
-fn pose_residual12(q: &[f64; 6], target: &Pose) -> [f64; 12] {
-    let tf = ik6::fk(q);
+/// 12-vector pose residual `[vec(R(q) - R_t); t(q) - t_t]`.
+fn pose_residual12(q: &[f64; 5], target: &Pose) -> [f64; 12] {
+    let tf = fk(q);
     let mut r = [0.0f64; 12];
     let mut k = 0usize;
     for i in 0..3 {
@@ -181,9 +151,9 @@ fn pose_residual12(q: &[f64; 6], target: &Pose) -> [f64; 12] {
     r
 }
 
-/// Analytic residual columns `d residual / d q_j` of the six-joint chain.
-fn residual_jacobian(q: &[f64; 6]) -> [[f64; 12]; 6] {
-    let tf = ik6::fk(q);
+/// Analytic residual columns `d residual / d q_j`.
+fn residual_jacobian(q: &[f64; 5]) -> [[f64; 12]; 5] {
+    let tf = fk(q);
     let rot = [
         [tf[(0, 0)], tf[(0, 1)], tf[(0, 2)]],
         [tf[(1, 0)], tf[(1, 1)], tf[(1, 2)]],
@@ -192,8 +162,8 @@ fn residual_jacobian(q: &[f64; 6]) -> [[f64; 12]; 6] {
     residual_columns(&rot, &dynx::jacobian(q))
 }
 
-fn frob_residual(q: &[f64; 6], target: &Pose) -> f64 {
-    let tf = ik6::fk(q);
+fn frob_residual(q: &[f64; 5], target: &Pose) -> f64 {
+    let tf = fk(q);
     let mut s = 0.0;
     for i in 0..4 {
         for j in 0..4 {
@@ -211,6 +181,16 @@ fn q_close_wrap(a: &[f64; 5], b: &[f64; 5], tol: f64) -> bool {
         }
     }
     true
+}
+
+/// Every joint wrapped into `(-pi, pi]`. A fit is free to wander by whole turns (FK is `2*pi`
+/// periodic), so a correct solution can come back several turns away from the one in the limits.
+fn wrap_all(q: &[f64; 5]) -> [f64; 5] {
+    let mut out = *q;
+    for v in out.iter_mut() {
+        *v = wrap_to_pi(*v);
+    }
+    out
 }
 
 fn limits(i: usize) -> (f64, f64) {
@@ -265,15 +245,175 @@ fn seed_dist(q: &[f64; 5], seed: &[f64; 5]) -> f64 {
     s
 }
 
+/// Lower bound on the LM iterations per start in [`solve`]. A fit from an aimed start needs more
+/// steps than the polish of a closed-form candidate that `refinement_max_iters` was sized for.
+pub const MULTISTART_MIN_ITERS: usize = 50;
+
+/// Number of spread starting configurations [`solve_nearest`] tries, after the aimed ones (besides
+/// `q_seed`), unless an earlier fit is already exact.
+pub const FALLBACK_STARTS: usize = 8;
+
+/// A fit whose weighted error is at or below this counts as exact (no further starts are tried).
+const EXACT_SCORE: f64 = 1.0e-6;
+
+/// Roberts' R5 low-discrepancy sequence: `alpha_j = frac(phi^-(j+1))` with `phi` the positive
+/// root of `x^6 = x + 1`, giving well-spread points in five dimensions for any count.
+const R5_ALPHA: [f64; 5] = [
+    0.8812714616335696,
+    0.7766393890897683,
+    0.6844301295853427,
+    0.6031687406857283,
+    0.5315553977157914,
+];
+
+// Geometry of the arm at q = 0 (metres, base frame; the joint origins of `so101.urdf`). These only
+// aim the starting points of the fits below, so a rounding error here costs iterations, not
+// correctness; `aimed_starts_are_close_to_a_solution` checks them against the generated FK.
+//
+// At q = 0 the pan axis is -z through (PAN_X, 0), and shoulder_lift, elbow_flex and wrist_flex are
+// parallel (+y) axes in one vertical plane, so the arm is a pan joint, a planar three-link chain
+// and a roll about the tool's z axis (which points along +x at q = 0).
+const PAN_X: f64 = 0.0388353;
+/// shoulder_lift axis point, `(x, z)`.
+const J1: [f64; 2] = [0.0692345, 0.1166];
+/// shoulder_lift -> elbow_flex and elbow_flex -> wrist_flex, `(x, z)`.
+const U1: [f64; 2] = [0.028, 0.11257];
+const U2: [f64; 2] = [0.1349, 0.0052];
+/// wrist_flex axis point to the flange (`gripper_frame_link`), `(x, z)`.
+const WRIST_TO_TOOL: [f64; 2] = [0.1592274, -0.0079013];
+
+/// `(x, z)` rotated as `Ry(theta)` rotates it.
+fn ry_xz(theta: f64, v: [f64; 2]) -> [f64; 2] {
+    let (s, c) = (libm::sin(theta), libm::cos(theta));
+    [v[0] * c + v[1] * s, -v[0] * s + v[1] * c]
+}
+
+fn ang_xz(v: [f64; 2]) -> f64 {
+    libm::atan2(v[1], v[0])
+}
+
+/// The shoulder pan that points the arm at the target: the azimuth of the target about the pan
+/// axis, negated (the pan axis is -z). Exact for a tool on the arm's plane, which the flange is to
+/// within a few millimetres; ill-defined for a target on the pan axis.
+fn pan_aim(t: &Pose) -> f64 {
+    wrap_to_pi(-libm::atan2(t[(1, 3)], t[(0, 3)] - PAN_X))
+}
+
+/// Capacity of the aimed-start array: four pan candidates times two elbow branches.
+const AIMED_MAX: usize = 8;
+
+/// Least angle (rad) between the elbow-up and elbow-down starts around the straight (or folded) elbow.
+const MIN_ELBOW_SPLIT: f64 = 0.25;
+
+/// A target within this distance (m) of the pan axis gets starts from the tool's orientation too:
+/// its position says little about the pan there.
+const NEAR_AXIS: f64 = 0.10;
+
+/// The shoulder pan implied by the tool's orientation: the tool's z axis lies in the arm's vertical
+/// plane, so its horizontal direction gives the pan (up to the half turn `aimed_starts` also tries).
+/// Well-defined unless the tool points straight up or down, which is exactly where the position
+/// gives the pan best.
+fn pan_from_tool_axis(t: &Pose) -> f64 {
+    wrap_to_pi(-libm::atan2(t[(1, 2)], t[(0, 2)]))
+}
+
+/// Starting configurations aimed at the target, and how many there are.
+///
+/// For each pan that points the arm's plane at the target (`pan_aim` and the opposite, with the arm
+/// reaching back over itself; for a target near the pan axis also the two the tool's orientation
+/// gives), the elbow-up and the elbow-down solution of an approximate model of the arm. A reachable
+/// pose is typically exactly reachable in two of these (the ones that share its pan and roll),
+/// because the tool sits a few millimetres off the roll axis.
+///
+/// The pitch sum `sigma = lift + elbow + wrist_flex` follows from where the tool's z axis points, and
+/// the roll from the rotation left over. That fixes the wrist point, and lift and elbow are the two
+/// solutions of a planar two-link problem (law of cosines, with the reach clamped for a target out of
+/// range). The model neglects the tool's offset from the roll axis, so the starts are close to a
+/// solution rather than on it.
+fn aimed_starts(t: &Pose) -> ([[f64; 5]; AIMED_MAX], usize) {
+    let mut out = [[0.0f64; 5]; AIMED_MAX];
+    let mut n = 0usize;
+    let p1 = pan_aim(t);
+    let near_axis = libm::hypot(t[(0, 3)] - PAN_X, t[(1, 3)]) < NEAR_AXIS;
+    let p2 = pan_from_tool_axis(t);
+    let pans = [p1, wrap_to_pi(p1 + PI), p2, wrap_to_pi(p2 + PI)];
+    for pan in pans.iter().take(if near_axis { 4 } else { 2 }) {
+        let two = aimed_for_pan(t, *pan);
+        out[n] = two[0];
+        out[n + 1] = two[1];
+        n += 2;
+    }
+    (out, n)
+}
+
+/// The elbow-up and elbow-down starts for a given pan (see [`aimed_starts`]).
+fn aimed_for_pan(t: &Pose, q0: f64) -> [[f64; 5]; 2] {
+    let (s0, c0) = (libm::sin(q0), libm::cos(q0));
+
+    // Pitch sum: the tool z axis un-panned lies in the arm's x-z plane, rotated by sigma from +x.
+    let w = [c0 * t[(0, 2)] - s0 * t[(1, 2)], t[(2, 2)]];
+    let sigma = libm::atan2(-w[1], w[0]);
+
+    // Roll: what is left of the orientation, a rotation about the tool z axis (the joint axis is -z).
+    let known = fk(&[q0, sigma, 0.0, 0.0, 0.0]);
+    let (mut rd00, mut rd10) = (0.0, 0.0);
+    for k in 0..3 {
+        rd00 += known[(k, 0)] * t[(k, 0)];
+        rd10 += known[(k, 1)] * t[(k, 0)];
+    }
+    let q4 = -libm::atan2(rd10, rd00);
+
+    // Wrist point in the arm's plane (un-pan the target, step back along the tool).
+    let (dx, dy) = (t[(0, 3)] - PAN_X, t[(1, 3)]);
+    let tool = [PAN_X + c0 * dx - s0 * dy, t[(2, 3)]];
+    let off = ry_xz(sigma, WRIST_TO_TOOL);
+    let d = [tool[0] - off[0] - J1[0], tool[1] - off[1] - J1[1]];
+
+    // Planar two-link solve for elbow (q2) and lift (q1).
+    let (l1sq, l2sq) = (U1[0] * U1[0] + U1[1] * U1[1], U2[0] * U2[0] + U2[1] * U2[1]);
+    let c = ((d[0] * d[0] + d[1] * d[1] - l1sq - l2sq) / (2.0 * libm::sqrt(l1sq * l2sq)))
+        .clamp(-1.0, 1.0);
+    // Keep the two elbow starts apart: with the elbow nearly straight (or folded) the two solutions
+    // nearly coincide, and starts on top of each other would both fall into the same one.
+    let phi = libm::acos(c).clamp(MIN_ELBOW_SPLIT, PI - MIN_ELBOW_SPLIT);
+    let delta = ang_xz(U2) - ang_xz(U1);
+    let mut out = [[0.0f64; 5]; 2];
+    for (k, o) in out.iter_mut().enumerate() {
+        let sgn = if k == 0 { 1.0 } else { -1.0 };
+        let q2 = delta - sgn * phi;
+        let u2 = ry_xz(q2, U2);
+        let w2 = [U1[0] + u2[0], U1[1] + u2[1]];
+        let q1 = ang_xz(w2) - ang_xz(d);
+        let q3 = sigma - q1 - q2;
+        *o = [q0, wrap_to_pi(q1), wrap_to_pi(q2), wrap_to_pi(q3), q4];
+    }
+    out
+}
+
+/// The `k`-th spread starting configuration for a target whose pan is `pan`: the other four joints
+/// are a deterministic low-discrepancy point over their limits. These are the safety net behind
+/// [`aimed_starts`] for targets where the aiming is poor (a target near the pan axis, say).
+fn spread_start(k: usize, pan: f64) -> [f64; 5] {
+    let mut q = [0.0f64; 5];
+    for (i, v) in q.iter_mut().enumerate() {
+        let (lo, hi) = limits(i);
+        let u = (0.5 + (k as f64 + 1.0) * R5_ALPHA[i]) % 1.0;
+        *v = lo + u * (hi - lo);
+    }
+    q[0] = pan;
+    q
+}
+
 /// Inverse kinematics for the five real joints.
 ///
 /// * `t` - 4x4 target pose of `gripper_frame_link` in `base_link`.
 /// * `max_solutions` - cap on returned solutions (after dedup and limits).
-/// * `q_seed` - when `Some`, solutions are sorted nearest-first (wrap-to-pi).
+/// * `q_seed` - when `Some`, it is also a starting point, and solutions are sorted nearest-first
+///   (wrap-to-pi).
 /// * `respect_limits` - drop solutions outside [`JOINT_LIMITS`] (after a
 ///   `+-2*pi` wrap-into-limits attempt).
 /// * `policy` - FK closure (`subproblem_numerical`) and dedup tolerances.
-/// * `refinement_max_iters` - cap on masked LM iterations per candidate.
+/// * `refinement_max_iters` - LM iterations per start, raised to [`MULTISTART_MIN_ITERS`].
 ///
 /// Returns every distinct solution whose FK closes to `policy.subproblem_numerical`
 /// (Frobenius norm of the 4x4 difference, so about metres of position error and
@@ -290,61 +430,50 @@ pub fn solve(
 ) -> [Option<[f64; 5]>; MAX_SOLUTIONS] {
     let fk_atol = policy.subproblem_numerical;
     let dedup_atol = policy.subproblem_dedup;
-
-    // Raw 6R closed form. No limit filter: the virtual joint's range is irrelevant.
-    let raw = ik6::solve(t, None, None, false, false, policy, refinement_max_iters);
+    let iters = refinement_max_iters.max(MULTISTART_MIN_ITERS);
+    let (aimed, n_aimed) = aimed_starts(t);
 
     let mut out: [Option<[f64; 5]>; MAX_SOLUTIONS] = [None; MAX_SOLUTIONS];
     let mut count = 0usize;
-
-    // A candidate whose virtual joint is far from zero is a branch of the 6R problem that is not
-    // on the 5R arm's reachable set. The bound scales with the policy so that a looser
-    // `subproblem_numerical` admits targets farther from that set (a target `d` off the set gives a
-    // candidate with q6 of order `d`); the default policy keeps the 1e-3 rad of an exact solve.
-    let q6_bound = f64::max(1.0e-3, 100.0 * fk_atol);
     let mut out_res = [f64::INFINITY; MAX_SOLUTIONS];
 
-    for cand in raw.iter().flatten() {
-        if libm::fabs(wrap_to_pi(cand[5])) > q6_bound {
-            continue;
-        }
-        // Pin q6 = 0 and polish the five real joints onto the pose. The FK closure below, not
-        // the bound above, decides whether it is a solution.
-        let start = [cand[0], cand[1], cand[2], cand[3], cand[4], 0.0];
-        let refined = lm_refine_masked_analytic::<6, 5, _, _>(
+    let n_seed = q_seed.is_some() as usize;
+    for k in 0..n_seed + n_aimed {
+        let start = match q_seed {
+            Some(seed) if k == 0 => *seed,
+            _ => aimed[k - n_seed],
+        };
+        let refined = lm_refine_masked_analytic::<5, 5, _, _>(
             &start,
-            &REAL,
+            &FREE,
             |q| pose_residual12(q, t),
             residual_jacobian,
-            refinement_max_iters,
+            iters,
         );
         if !refined.iter().all(|v| v.is_finite()) {
             continue;
         }
-        let pinned = [
-            refined[0], refined[1], refined[2], refined[3], refined[4], 0.0,
-        ];
-        let residual = frob_residual(&pinned, t);
+        let residual = frob_residual(&refined, t);
         if residual > fk_atol {
             continue;
         }
-        let q5 = [pinned[0], pinned[1], pinned[2], pinned[3], pinned[4]];
+        let q5 = wrap_all(&refined);
 
         // De-duplicate modulo 2*pi, keeping the lowest residual (as the ssik reference does).
         let mut dup = None;
-        for (k, slot) in out.iter().take(count).enumerate() {
+        for (j, slot) in out.iter().take(count).enumerate() {
             if let Some(existing) = slot {
                 if q_close_wrap(&q5, existing, dedup_atol) {
-                    dup = Some(k);
+                    dup = Some(j);
                     break;
                 }
             }
         }
         match dup {
-            Some(k) => {
-                if residual < out_res[k] {
-                    out[k] = Some(q5);
-                    out_res[k] = residual;
+            Some(j) => {
+                if residual < out_res[j] {
+                    out[j] = Some(q5);
+                    out_res[j] = residual;
                 }
             }
             None if count < MAX_SOLUTIONS => {
@@ -396,33 +525,6 @@ pub fn solve(
     out
 }
 
-/// Number of extra starting configurations [`solve_nearest`] tries when no exact solution was found.
-pub const FALLBACK_STARTS: usize = 24;
-
-/// A fit whose weighted error is at or below this counts as exact (no fallback starts are tried).
-const EXACT_SCORE: f64 = 1.0e-6;
-
-/// Roberts' R5 low-discrepancy sequence: `alpha_j = frac(phi^-(j+1))` with `phi` the positive
-/// root of `x^6 = x + 1`, giving well-spread points in five dimensions for any count.
-const R5_ALPHA: [f64; 5] = [
-    0.8812714616335696,
-    0.7766393890897683,
-    0.6844301295853427,
-    0.6031687406857283,
-    0.5315553977157914,
-];
-
-/// The `k`-th fallback starting configuration: a deterministic point spread over the joint limits.
-fn fallback_start(k: usize) -> [f64; 6] {
-    let mut q = [0.0f64; 6];
-    for (i, v) in q.iter_mut().take(5).enumerate() {
-        let (lo, hi) = limits(i);
-        let u = (0.5 + (k as f64 + 1.0) * R5_ALPHA[i]) % 1.0;
-        *v = lo + u * (hi - lo);
-    }
-    q
-}
-
 /// The closest reachable configuration to a target, and how far it falls short.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Nearest {
@@ -435,7 +537,7 @@ pub struct Nearest {
 }
 
 /// Pose residual with the rotation-matrix entries scaled by `w` (see [`DEFAULT_ROT_WEIGHT`]).
-fn weighted_residual12(q: &[f64; 6], target: &Pose, w: f64) -> [f64; 12] {
+fn weighted_residual12(q: &[f64; 5], target: &Pose, w: f64) -> [f64; 12] {
     let mut r = pose_residual12(q, target);
     for v in r.iter_mut().take(9) {
         *v *= w;
@@ -444,7 +546,7 @@ fn weighted_residual12(q: &[f64; 6], target: &Pose, w: f64) -> [f64; 12] {
 }
 
 /// Analytic columns of [`weighted_residual12`].
-fn weighted_residual_jacobian(q: &[f64; 6], w: f64) -> [[f64; 12]; 6] {
+fn weighted_residual_jacobian(q: &[f64; 5], w: f64) -> [[f64; 12]; 5] {
     let mut cols = residual_jacobian(q);
     for col in cols.iter_mut() {
         for v in col.iter_mut().take(9) {
@@ -463,8 +565,8 @@ fn norm12(r: &[f64; 12]) -> f64 {
 }
 
 /// `(position error in m, orientation error in rad)` of `q` against `target`.
-fn pose_errors(q: &[f64; 6], target: &Pose) -> (f64, f64) {
-    let tf = ik6::fk(q);
+fn pose_errors(q: &[f64; 5], target: &Pose) -> (f64, f64) {
+    let tf = fk(q);
     let mut dp = 0.0;
     for i in 0..3 {
         let d = tf[(i, 3)] - target[(i, 3)];
@@ -491,18 +593,21 @@ fn pose_errors(q: &[f64; 6], target: &Pose) -> (f64, f64) {
 /// [`DEFAULT_ROT_WEIGHT`].)
 ///
 /// Every start is polished with the same bounded, analytic-Jacobian Levenberg-Marquardt step as
-/// [`solve`]: the 6R closed-form candidates of `t` (one per branch, virtual joint pinned to
-/// zero), `q_seed` when given, and the zero configuration if there is nothing else. Candidates
-/// that end at the same optimum (within `1e-6` relative) are different *branches* of it; the one
-/// nearest `q_seed` wins, with each joint moved to the `2*pi` turn nearest the seed when the
-/// limits allow, so a continuous target path gives a continuous joint path. When the target
-/// is exactly reachable the result is the exact solution on that branch, with zero error.
+/// [`solve`]: `q_seed` when given, then, unless the seed's fit is already exact,
+/// [`FALLBACK_STARTS`] fixed, well-spread configurations (deterministic, with the pan pointed at
+/// the target). Candidates that end at the same optimum (within `1e-6` relative) are different
+/// *branches* of it; the one nearest `q_seed` wins, with each joint moved to the `2*pi` turn
+/// nearest the seed when the limits allow, so a continuous target path gives a continuous joint
+/// path. When the target is exactly reachable the result is the exact solution on that branch,
+/// with zero error. Without a seed the first exact fit is returned.
 ///
 /// With `respect_limits`, an optimum outside the joint limits is moved into them (wrapped by
 /// `2*pi` where that helps, then clamped), and the returned errors are those of the clamped
 /// configuration, so they stay honest. The fit itself is unconstrained: it does not search along a
 /// limit, so near a limit the result is a good configuration, not necessarily the constrained
 /// optimum.
+///
+/// `_policy` is accepted so the signature matches [`solve`]'s callers; the fit does not use it.
 ///
 /// Returns `None` when no start produces a finite optimum (for example a NaN target).
 /// A target nowhere near the arm still returns the closest configuration, with a large error.
@@ -511,28 +616,11 @@ pub fn solve_nearest(
     q_seed: Option<&[f64; 5]>,
     respect_limits: bool,
     rot_weight: f64,
-    policy: TolerancePolicy,
+    _policy: TolerancePolicy,
     max_iters: usize,
 ) -> Option<Nearest> {
-    const CAP: usize = MAX_SOLUTIONS + 2 + FALLBACK_STARTS;
-    let raw = ik6::solve(t, None, None, false, false, policy, max_iters);
-
-    // Starting points: seed, then the closed-form candidates; the zero configuration if empty.
-    let mut starts = [[0.0f64; 6]; CAP];
-    let mut n_starts = 0usize;
-    if let Some(seed) = q_seed {
-        starts[n_starts] = lift(seed);
-        n_starts += 1;
-    }
-    for cand in raw.iter().flatten() {
-        if n_starts < CAP {
-            starts[n_starts] = [cand[0], cand[1], cand[2], cand[3], cand[4], 0.0];
-            n_starts += 1;
-        }
-    }
-    if n_starts == 0 {
-        n_starts = 1;
-    }
+    const CAP: usize = 1 + AIMED_MAX + FALLBACK_STARTS;
+    let pan = pan_aim(t);
 
     let mut cand_q = [[0.0f64; 5]; CAP];
     let mut cand_score = [0.0f64; CAP];
@@ -540,24 +628,24 @@ pub fn solve_nearest(
     let mut best = f64::INFINITY;
 
     // Polish one start; record the optimum (limits applied) and its weighted score.
-    let mut polish = |start: &[f64; 6], n_cand: &mut usize, best: &mut f64| {
-        let refined = lm_refine_masked_analytic::<6, 5, _, _>(
+    let mut polish = |start: &[f64; 5], n_cand: &mut usize, best: &mut f64| {
+        let refined = lm_refine_masked_analytic::<5, 5, _, _>(
             start,
-            &REAL,
+            &FREE,
             |q| weighted_residual12(q, t, rot_weight),
             |q| weighted_residual_jacobian(q, rot_weight),
             max_iters,
         );
-        let q5 = [refined[0], refined[1], refined[2], refined[3], refined[4]];
-        if !q5.iter().all(|v| v.is_finite()) {
+        if !refined.iter().all(|v| v.is_finite()) {
             return;
         }
+        let refined = wrap_all(&refined);
         let q5 = if respect_limits {
-            clamp_to_limits(&wrap_to_limits(&q5))
+            clamp_to_limits(&wrap_to_limits(&refined))
         } else {
-            q5
+            refined
         };
-        let score = norm12(&weighted_residual12(&lift(&q5), t, rot_weight));
+        let score = norm12(&weighted_residual12(&q5, t, rot_weight));
         if !score.is_finite() {
             return;
         }
@@ -569,16 +657,24 @@ pub fn solve_nearest(
         }
     };
 
-    for start in starts.iter().take(n_starts) {
-        polish(start, &mut n_cand, &mut best);
+    if let Some(seed) = q_seed {
+        polish(seed, &mut n_cand, &mut best);
     }
-    // The closed form is ill-conditioned near the shoulder singularity (the target close to the base
-    // axis), where it can miss the right branch, and a fit from a distant seed can then settle in a
-    // poor local optimum. Unless an exact solution was found, also try a fixed, well-spread set of
-    // starting configurations (a low-discrepancy sequence over the joint limits; deterministic).
+    // Unless the seed already reaches the target exactly, also try a fixed, well-spread set of
+    // starting configurations (deterministic). From a distant seed a fit can settle in a poor local
+    // optimum, and a different branch can be the closest one.
+    if best > EXACT_SCORE {
+        let (aimed, n_aimed) = aimed_starts(t);
+        for start in aimed.iter().take(n_aimed) {
+            polish(start, &mut n_cand, &mut best);
+            if q_seed.is_none() && best <= EXACT_SCORE {
+                break;
+            }
+        }
+    }
     if best > EXACT_SCORE {
         for k in 0..FALLBACK_STARTS {
-            polish(&fallback_start(k), &mut n_cand, &mut best);
+            polish(&spread_start(k, pan), &mut n_cand, &mut best);
         }
     }
     if n_cand == 0 {
@@ -612,7 +708,7 @@ pub fn solve_nearest(
             }
         }
     }
-    let (position_error, orientation_error) = pose_errors(&lift(&q), t);
+    let (position_error, orientation_error) = pose_errors(&q, t);
     Some(Nearest {
         q,
         position_error,
@@ -762,7 +858,7 @@ mod tests {
                 "case {case}: q = {q:?} not recovered; got {got:?}"
             );
             for s in &got {
-                let res = frob_residual(&lift(s), &t);
+                let res = frob_residual(s, &t);
                 assert!(
                     res <= POLICY.subproblem_numerical,
                     "case {case}: residual {res}"
@@ -795,7 +891,7 @@ mod tests {
             let sols = solve(&t, None, None, false, POLICY, 15);
             // Whatever is returned must genuinely close; generically nothing should.
             for s in sols.iter().flatten() {
-                assert!(frob_residual(&lift(s), &t) <= POLICY.subproblem_numerical);
+                assert!(frob_residual(s, &t) <= POLICY.subproblem_numerical);
             }
             if sols.iter().flatten().count() == 0 {
                 empty += 1;
@@ -898,7 +994,7 @@ mod tests {
             let got: Vec<[f64; 5]> = sols.iter().flatten().copied().collect();
             for s in &got {
                 assert!(
-                    frob_residual(&lift(s), &t) <= 5e-3 + 1e-12,
+                    frob_residual(s, &t) <= 5e-3 + 1e-12,
                     "solution does not close to the policy"
                 );
             }
@@ -969,7 +1065,7 @@ mod tests {
         for _ in 0..n {
             let q = rng.q5(0.7);
             let t = perturbed(&mut rng, &fk(&q), 0.0, 0.3); // an orientation the arm cannot absorb
-            let start = norm12(&weighted_residual12(&lift(&q), &t, DEFAULT_ROT_WEIGHT));
+            let start = norm12(&weighted_residual12(&q, &t, DEFAULT_ROT_WEIGHT));
             let r = solve_nearest(
                 &t,
                 Some(&q),
@@ -979,14 +1075,14 @@ mod tests {
                 NEAREST_MAX_ITERS,
             )
             .unwrap();
-            let end = norm12(&weighted_residual12(&lift(&r.q), &t, DEFAULT_ROT_WEIGHT));
+            let end = norm12(&weighted_residual12(&r.q, &t, DEFAULT_ROT_WEIGHT));
             assert!(
                 end <= start + 1e-9,
                 "least squares got worse: {start} -> {end}"
             );
             improved += (end < start - 1e-6) as usize;
             // the answer is a real configuration, so its errors are what FK says they are
-            let (dp, da) = pose_errors(&lift(&r.q), &t);
+            let (dp, da) = pose_errors(&r.q, &t);
             assert!(
                 (dp - r.position_error).abs() < 1e-12 && (da - r.orientation_error).abs() < 1e-12
             );
@@ -1070,9 +1166,9 @@ mod tests {
         .is_none());
     }
 
-    /// Regression: near the shoulder singularity (target high and close to the base axis) the 6R closed
-    /// form is ill-conditioned, and a fit started from a distant seed used to settle 10 to 55 cm off a
-    /// target that is within a millimetre of reachable. The fixed fallback starts find the branch.
+    /// Regression: near the shoulder singularity (target high and close to the base axis) the pan
+    /// direction is ill-defined, and a fit started from a distant seed used to settle 10 to 55 cm off
+    /// a target that is within a millimetre of reachable. The fixed fallback starts find the branch.
     #[test]
     fn nearest_finds_the_right_branch_near_the_shoulder_singularity_from_a_distant_seed() {
         use dexhal::math::pose_from_xyz_quat;
@@ -1119,7 +1215,7 @@ mod tests {
             let t = pose_from_xyz_quat(&pose).unwrap();
             // the configuration the target was made from is ~1 mm / 0.3 degrees away: the fit must beat that
             let own = {
-                let (dp, da) = pose_errors(&lift(&q_true), &t);
+                let (dp, da) = pose_errors(&q_true, &t);
                 (dp, da)
             };
             assert!(
@@ -1142,5 +1238,173 @@ mod tests {
                 r.orientation_error
             );
         }
+    }
+
+    /// Brute force: `n` random starts over the whole `(-pi, pi]^5` cube (not the limits, and not the
+    /// pan-aimed starts `solve` uses), every fit that closes, de-duplicated modulo `2*pi`.
+    fn brute_force(t: &Pose, rng: &mut Rng, n: usize) -> Vec<[f64; 5]> {
+        let mut found: Vec<[f64; 5]> = Vec::new();
+        for _ in 0..n {
+            let mut start = [0.0; 5];
+            for v in start.iter_mut() {
+                *v = PI * (2.0 * rng.next() - 1.0);
+            }
+            let refined = lm_refine_masked_analytic::<5, 5, _, _>(
+                &start,
+                &FREE,
+                |q| pose_residual12(q, t),
+                residual_jacobian,
+                100,
+            );
+            if !refined.iter().all(|v| v.is_finite())
+                || frob_residual(&refined, t) > POLICY.subproblem_numerical
+            {
+                continue;
+            }
+            let q = wrap_all(&refined);
+            if !found.iter().any(|f| q_eq_mod(f, &q, 1e-4)) {
+                found.push(q);
+            }
+        }
+        found
+    }
+
+    /// `solve` has no proof of completeness (it is a fixed set of starts), so this checks it against a
+    /// much larger independent set: every distinct solution that brute force finds, `solve` finds too.
+    #[test]
+    fn solve_finds_every_branch_the_starts_can_reach() {
+        let mut rng = Rng(0x600D_F00D_5EED_0001);
+        let (mut branches, mut multi) = (0usize, 0usize);
+        for case in 0..40 {
+            let q = rng.q5(0.95);
+            let t = fk(&q);
+            let reference = brute_force(&t, &mut rng, 300);
+            assert!(
+                reference.iter().any(|b| q_eq_mod(b, &q, 1e-4)),
+                "case {case}: brute force missed the generating configuration"
+            );
+            let sols: Vec<[f64; 5]> = solve(&t, None, None, false, POLICY, 15)
+                .iter()
+                .flatten()
+                .copied()
+                .collect();
+            // Two solutions closer than the policy's dedup tolerance are one solution to `solve` (this
+            // happens at a singularity, where the elbow's two branches meet).
+            for b in &reference {
+                assert!(
+                    sols.iter().any(|s| q_eq_mod(s, b, POLICY.subproblem_dedup)),
+                    "case {case}: solve missed the branch {b:?} of q = {q:?}; it found {sols:?}"
+                );
+            }
+            branches += reference.len();
+            multi += (reference.len() > 1) as usize;
+        }
+        std::println!(
+            "40 poses: {branches} branches found by brute force, {multi} poses with more than one"
+        );
+    }
+
+    /// The aimed starts are an approximate model's solutions (see `aimed_starts`), so they must land
+    /// close to the target in the real FK. This is what checks the hard-coded geometry.
+    #[test]
+    fn aimed_starts_are_close_to_a_solution() {
+        let mut rng = Rng(0xA13D_57A7_0000_0001);
+        let n = 500;
+        let (mut worst_pos, mut worst_rot) = (0.0f64, 0.0f64);
+        let (mut pos, mut rot) = (std::vec::Vec::new(), std::vec::Vec::new());
+        let mut pan_err = 0.0f64;
+        for _ in 0..n {
+            let q = rng.q5(0.95);
+            let t = fk(&q);
+            // the target's own pan, roll and (for the better start) lift / elbow
+            let (starts, n_starts) = aimed_starts(&t);
+            let best = starts
+                .iter()
+                .take(n_starts)
+                .map(|s| pose_errors(s, &t))
+                .fold((f64::INFINITY, f64::INFINITY), |a, b| (a.0.min(b.0), a.1.min(b.1)));
+            pos.push(best.0);
+            rot.push(best.1);
+            worst_pos = worst_pos.max(best.0);
+            worst_rot = worst_rot.max(best.1);
+            let d0 = libm::fabs(wrap_to_pi(pan_aim(&t) - q[0]));
+            pan_err = pan_err.max(d0.min(PI - d0));
+        }
+        pos.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        rot.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        std::println!(
+            "aimed start error over {n} poses: position median {:.1} mm, 95% {:.1} mm, worst {:.1} mm; orientation median {:.3} rad, 95% {:.3}, worst {:.3}; pan aim worst {:.3} rad",
+            pos[n / 2] * 1e3, pos[n * 95 / 100] * 1e3, worst_pos * 1e3, rot[n / 2], rot[n * 95 / 100], worst_rot, pan_err
+        );
+        assert!(pos[n * 95 / 100] < 0.02 && rot[n * 95 / 100] < 0.15, "the aimed starts are not close to the target");
+    }
+
+    /// The aiming's weak spot: a target on (or near) the pan axis, where the azimuth, and so the pan
+    /// start, is ill-defined. Every branch brute force finds must still be found.
+    #[test]
+    fn solve_finds_every_branch_for_targets_near_the_pan_axis() {
+        let mut rng = Rng(0x0A15_0000_C0DE_0001);
+        let (mut done, mut tried) = (0usize, 0usize);
+        while done < 40 {
+            tried += 1;
+            assert!(tried < 200_000, "could not sample targets near the pan axis");
+            let q = rng.q5(1.0);
+            let t = fk(&q);
+            let r = libm::hypot(t[(0, 3)] - PAN_X, t[(1, 3)]);
+            if r > 0.03 {
+                continue;
+            }
+            done += 1;
+            let reference = brute_force(&t, &mut rng, 300);
+            let sols: Vec<[f64; 5]> = solve(&t, None, None, false, POLICY, 15)
+                .iter()
+                .flatten()
+                .copied()
+                .collect();
+            for b in &reference {
+                assert!(
+                    sols.iter().any(|s| q_eq_mod(s, b, POLICY.subproblem_dedup)),
+                    "near the pan axis (r = {r:.3} m): solve missed {b:?} of q = {q:?}; it found {sols:?}"
+                );
+            }
+        }
+        std::println!("40 targets within 3 cm of the pan axis, from {tried} samples");
+    }
+
+    /// A larger version of the completeness tests above (about 3300 poses, 6600 branches; too slow for a
+    /// debug run). Run it after changing the starts:
+    /// `cargo test --release --manifest-path repos/dexforge-lerobot/Cargo.toml --lib stress_completeness -- --ignored --nocapture`
+    #[test]
+    #[ignore = "slow: run with --release --ignored --nocapture"]
+    fn stress_completeness() {
+        let mut rng = Rng(0x57AE_55AA_0000_0001);
+        let report = |name: &str, poses: &[(Pose, Vec<[f64; 5]>)]| {
+            let t0 = std::time::Instant::now();
+            let (mut miss, mut mp, mut nb) = (0usize, 0usize, 0usize);
+            for (t, reference) in poses {
+                let sols: Vec<[f64; 5]> = solve(t, None, None, false, POLICY, 15).iter().flatten().copied().collect();
+                nb += reference.len();
+                let m = reference.iter().filter(|b| !sols.iter().any(|s| q_eq_mod(s, b, POLICY.subproblem_dedup))).count();
+                miss += m; mp += (m > 0) as usize;
+            }
+            std::println!("{name:<24} | missed {miss:3} of {nb:5} branches in {mp:3} of {:4} poses | {:5.1} us/call", poses.len(), t0.elapsed().as_secs_f64() * 1e6 / poses.len() as f64);
+        };
+        let sample = |n: usize, shrink: f64, near_axis: bool, rng: &mut Rng| -> Vec<(Pose, Vec<[f64; 5]>)> {
+            let mut v = Vec::new();
+            while v.len() < n {
+                let q = rng.q5(shrink);
+                let t = fk(&q);
+                if near_axis && libm::hypot(t[(0, 3)] - PAN_X, t[(1, 3)]) > 0.03 { continue; }
+                let r = brute_force(&t, rng, 300);
+                v.push((t, r));
+            }
+            v
+        };
+        let general = sample(2000, 0.95, false, &mut rng);
+        let limits_ = sample(1000, 1.0, false, &mut rng);
+        let axis = sample(300, 1.0, true, &mut rng);
+        report("general (0.95 of range)", &general);
+        report("full joint range", &limits_);
+        report("within 3 cm of pan axis", &axis);
     }
 }

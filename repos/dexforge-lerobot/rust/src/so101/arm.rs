@@ -1,9 +1,8 @@
 //! `ArmModel` of the five-joint SO-ARM101.
 //!
-//! Hand-written (unlike the scaffolded `so101_6r/arm.rs`): `codegen/scaffold.py` derives an
-//! `ArmModel` from a 6R/7R ssik artifact and cannot describe a five-joint arm. Every hook
-//! delegates to [`super::model`], which evaluates the generated six-joint driver at the
-//! virtual joint's zero. See that module for the embedding and its guarantees.
+//! Hand-written: `codegen/scaffold.py` derives an `ArmModel` from a 6R/7R ssik artifact and cannot
+//! describe a five-joint arm. Every hook delegates to [`super::model`] (the generated five-joint
+//! kinematics and dynamics, and the numeric IK on top of them).
 //!
 //! `nominal_chain()` (the kinematic-calibration starting point) is not provided.
 
@@ -35,7 +34,7 @@ impl ArmModel<DOF, MAX_SOLUTIONS> for So101 {
         model::jacobian(q)
     }
 
-    /// `allow_refinement` is ignored: the five real joints are always polished onto the pose.
+    /// `allow_refinement` is ignored: every IK candidate is a numeric fit, so it is always polished.
     #[inline]
     fn flange_solve(
         target: &Pose,

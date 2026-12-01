@@ -213,8 +213,8 @@ poses, not what a robot client sends.
 - **SO-ARM101** (`--arm so101`, vendor crate `repos/dexforge-lerobot`, bindings `tools/sim_bindings_lerobot`,
   Python module `dexforge_lerobot`): a *five-joint* arm (the gripper jaw is folded into the end link and not
   simulated). Differences from the UR arms, all deliberate:
-  - **DOF 5.** Its closed-form IK comes from a 6R embedding (the arm plus a zero-offset virtual joint, see the
-    crate README). The arm reaches only a 5-D subset of poses, so a Cartesian command is executed on the exact
+  - **DOF 5.** Its IK is numeric (aimed multi-start Levenberg-Marquardt on the generated 5-joint kinematics, see
+    the crate README); there is no 6R embedding or virtual joint. The arm reaches only a 5-D subset of poses, so a Cartesian command is executed on the exact
     solution when there is one, and otherwise on the *nearest reachable configuration* (`ik_project`) provided it
     misses the commanded pose by no more than `SimDriver(ik_tolerance=(position m, orientation rad))`, default
     (5 mm, 0.1 rad) for this arm (`sim_driver._DEFAULT_IK_TOLERANCE`; a simulation default, not a hardware
