@@ -11,7 +11,7 @@
 #     user's script. Adjust them to your setup.
 #   * control_modes: what this driver accepts. The servos natively execute joint position
 #     targets; joint_vel and cartesian_pose are realised on the host (integrating the velocity,
-#     and the generated IK `Arm::ik_nearest`) before joint positions are sent.
+#     and the numeric IK `Arm::ik_one`) before joint positions are sent.
 
 driver: so101                 # must equal So101::NAME
 version: "0.4"

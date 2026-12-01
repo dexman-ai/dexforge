@@ -118,11 +118,13 @@ def test_fk_pose_matches_fk_matrix(arm):
     assert np.allclose(R.from_quat(p[3:]).as_matrix(), T[:3, :3], atol=1e-9)
 
 
-def test_ik_nearest_recovers_the_seed_branch(arm):
+def test_ik_one_recovers_the_seed_branch(arm):
     for _ in range(20):
         q = np.array(_q(1.2))
-        sol = arm.ik_nearest(arm.fk_pose(q.tolist()), q.tolist())
-        assert sol is not None and np.allclose(sol, q, atol=1e-6)
+        pose = arm.fk_pose(q.tolist())
+        for kind in ("fast", "near"):
+            sol = arm.ik_one(pose, q.tolist(), kind)
+            assert sol is not None and np.allclose(sol, q, atol=1e-6), kind
 
 
 def test_ik_has_no_solution_for_poses_outside_the_reachable_set(arm):
@@ -132,7 +134,8 @@ def test_ik_has_no_solution_for_poses_outside_the_reachable_set(arm):
     T[:3, :3] = R.from_euler("y", 0.3).as_matrix() @ T[:3, :3]
     assert arm.solve(T, respect_limits=False) == []
     pose = np.r_[T[:3, 3], R.from_matrix(T[:3, :3]).as_quat()]
-    assert arm.ik_nearest(pose.tolist(), q.tolist()) is None
+    for kind in ("fast", "near"):
+        assert arm.ik_one(pose.tolist(), q.tolist(), kind) is None
 
 
 def test_ik_project_is_exact_for_reachable_poses_and_reports_the_miss_otherwise(arm):

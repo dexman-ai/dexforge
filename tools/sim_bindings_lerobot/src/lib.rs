@@ -3,7 +3,7 @@
 //! Same code as `tools/sim_bindings` (the shared `common.rs`), built for this vendor's arms, plus
 //! `so101.ik_project`: the five-joint arm reaches only a 5-D subset of poses, so a target from a
 //! camera or a teleop device needs a nearest-reachable solve, which the exact `solve` /
-//! `ik_nearest` do not do.
+//! `ik_one` do not do.
 
 include!("../../sim_bindings/src/common.rs");
 

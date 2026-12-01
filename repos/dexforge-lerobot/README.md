@@ -62,7 +62,7 @@ a typed command is almost never in it. Two entry points, both in `so101::model`:
 * `solve_nearest` returns the **closest reachable configuration** and its position / orientation
   error, so the caller decides what is close enough (weighted least squares from the seed and a fixed
   set of spread starts; deterministic and bounded). It is separate
-  from `ArmModel::flange_solve` on purpose: that contract promises solutions that close. Python:
+  from `ArmModel::flange_all` / `flange_one` on purpose: that contract promises solutions that close. Python:
   `dexforge_lerobot.so101.ik_project(pose, q_seed)`. Near a joint limit the fit is clamped into the
   limits and the reported error says so; it does not search along the limit.
 

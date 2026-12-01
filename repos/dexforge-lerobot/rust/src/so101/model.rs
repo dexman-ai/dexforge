@@ -23,8 +23,8 @@
 //!   almost never exactly reachable), so it returns the closest reachable
 //!   configuration together with its position and orientation error, and the
 //!   caller decides whether that is close enough. It is a separate function on
-//!   purpose: `ArmModel::flange_solve` promises solutions that close, and the
-//!   exact functions here keep that promise.
+//!   purpose: `ArmModel::flange_all` / `flange_one` promise solutions that close, and the
+//!   exact functions here ([`solve`], [`solve_one`]) keep that promise.
 //!
 //! Like the rest of the crate this is `#![no_std]`, allocation-free, and every
 //! loop has a hard iteration ceiling.
@@ -32,6 +32,7 @@
 use core::f64::consts::PI;
 
 use dexhal::math::kinematics::{lm_refine_masked_analytic, residual_columns};
+use dexhal::math::model::IkKind;
 use dexhal::math::ssik_core::wrap_to_pi;
 use dexhal::math::{JointLimit, Pose, TolerancePolicy};
 
@@ -525,6 +526,42 @@ pub fn solve(
     out
 }
 
+/// One exact solution inside the joint limits, for `ArmModel::flange_one`.
+///
+/// * [`IkKind::Fast`]: polish `q_seed` alone first, and return that root when its FK closes to
+///   `policy.subproblem_numerical` and it lies in the limits (about 2 us from a good seed, the servo
+///   loop's case). Otherwise fall back to [`IkKind::Near`].
+/// * [`IkKind::Near`]: [`solve`] (the seed and the aimed starts, limits respected) and its
+///   nearest-to-seed entry.
+///
+/// `None` when the target is not reachable to the policy's tolerance or no solution lies inside the
+/// limits. The caller (`Arm::ik_one`) maps each joint to the turn nearest the seed and applies the
+/// continuity bound, so this does not.
+pub fn solve_one(
+    t: &Pose,
+    q_seed: &[f64; 5],
+    kind: IkKind,
+    policy: TolerancePolicy,
+    refinement_max_iters: usize,
+) -> Option<[f64; 5]> {
+    if kind == IkKind::Fast {
+        let refined = lm_refine_masked_analytic::<5, 5, _, _>(
+            q_seed,
+            &FREE,
+            |q| pose_residual12(q, t),
+            residual_jacobian,
+            refinement_max_iters.max(MULTISTART_MIN_ITERS),
+        );
+        if refined.iter().all(|v| v.is_finite()) && frob_residual(&refined, t) <= policy.subproblem_numerical {
+            let q = wrap_to_limits(&wrap_all(&refined));
+            if in_limits(&q) {
+                return Some(q);
+            }
+        }
+    }
+    solve(t, Some(1), Some(q_seed), true, policy, refinement_max_iters)[0]
+}
+
 /// The closest reachable configuration to a target, and how far it falls short.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Nearest {
@@ -904,6 +941,96 @@ mod tests {
     }
 
     #[test]
+    fn solve_one_is_exact_near_the_seed_and_nearest_when_asked() {
+        let mut rng = Rng(0x5EED_0001_0203_0405);
+        let mut separated_cases = 0usize;
+        for case in 0..200 {
+            let q = rng.q5(0.9);
+            let t = fk(&q);
+            // A seed a little off the target configuration, as in a servo loop.
+            let mut seed = q;
+            for v in seed.iter_mut() {
+                *v += 0.15 * (2.0 * rng.next() - 1.0);
+            }
+            let all = solve(&t, None, Some(&seed), true, POLICY, 15);
+            let first = all[0].expect("a reachable pose has a solution");
+            for kind in [IkKind::Fast, IkKind::Near] {
+                let got = solve_one(&t, &seed, kind, POLICY, 15)
+                    .unwrap_or_else(|| panic!("case {case} {kind:?}: no solution for reachable q = {q:?}"));
+                assert!(in_limits(&got), "case {case} {kind:?}: outside the limits");
+                assert!(
+                    frob_residual(&got, &t) <= POLICY.subproblem_numerical,
+                    "case {case} {kind:?}: does not close"
+                );
+                // A root near the seed (the continuity bound is the caller's, `Arm::ik_one`).
+                for i in 0..5 {
+                    assert!(libm::fabs(wrap_to_pi(got[i] - seed[i])) < 0.6, "case {case} {kind:?}: joint {i} is far from the seed");
+                }
+            }
+            // `Near` is the head of the seeded enumeration, and no further from the seed than the
+            // configuration the pose came from.
+            let near = solve_one(&t, &seed, IkKind::Near, POLICY, 15).unwrap();
+            assert!(q_eq_mod(&near, &first, 1e-9), "case {case}: Near is not the nearest enumerated");
+            assert!(seed_dist(&near, &seed) <= seed_dist(&q, &seed) + 1e-9);
+            // Near a straight elbow the two elbow branches can lie closer together than the seed's
+            // offset, and either is a correct answer. Where the pose's other solutions are far from
+            // `q`, both kinds must return `q` itself.
+            let separated = all.iter().flatten().all(|s| q_eq_mod(s, &q, 1e-4) || seed_dist(s, &q) > 1.0);
+            if separated {
+                separated_cases += 1;
+                for kind in [IkKind::Fast, IkKind::Near] {
+                    let got = solve_one(&t, &seed, kind, POLICY, 15).unwrap();
+                    assert!(q_eq_mod(&got, &q, 1e-4), "case {case} {kind:?}: left the seed's branch: {got:?} vs {q:?}");
+                }
+            }
+        }
+        std::println!("{separated_cases}/200 cases had well-separated branches");
+        assert!(separated_cases >= 100, "the branch-following check ran on only {separated_cases} cases");
+    }
+
+    #[test]
+    fn solve_one_finds_a_solution_from_a_far_seed_and_refuses_unreachable_poses() {
+        let mut rng = Rng(0x5EED_0002_1112_1314);
+        for case in 0..100 {
+            let q = rng.q5(0.8);
+            let t = fk(&q);
+            // Far from every solution of this pose: the seed polish alone may fail, so `Fast`
+            // must fall back to the enumeration instead of giving up.
+            let seed = rng.q5(1.0);
+            for kind in [IkKind::Fast, IkKind::Near] {
+                let got = solve_one(&t, &seed, kind, POLICY, 15)
+                    .unwrap_or_else(|| panic!("case {case} {kind:?}: none from a far seed, q = {q:?}"));
+                assert!(frob_residual(&got, &t) <= POLICY.subproblem_numerical);
+                assert!(in_limits(&got));
+            }
+        }
+        // A pose the arm cannot reach (rotate the tool 0.3 rad about the base y axis).
+        let mut unreachable = 0usize;
+        for _ in 0..50 {
+            let q = rng.q5(0.7);
+            let mut t = fk(&q);
+            let (s, c) = (libm::sin(0.3), libm::cos(0.3));
+            let ry = SMatrix::<f64, 3, 3>::new(c, 0.0, s, 0.0, 1.0, 0.0, -s, 0.0, c);
+            let rn = ry * t.fixed_view::<3, 3>(0, 0).into_owned();
+            for i in 0..3 {
+                for j in 0..3 {
+                    t[(i, j)] = rn[(i, j)];
+                }
+            }
+            let fast = solve_one(&t, &q, IkKind::Fast, POLICY, 15);
+            let near = solve_one(&t, &q, IkKind::Near, POLICY, 15);
+            // Whatever is returned must genuinely close; generically nothing should.
+            for s in fast.iter().chain(near.iter()) {
+                assert!(frob_residual(s, &t) <= POLICY.subproblem_numerical);
+            }
+            if fast.is_none() && near.is_none() {
+                unreachable += 1;
+            }
+        }
+        assert!(unreachable >= 48, "only {unreachable}/50 unreachable poses were refused");
+    }
+
+    #[test]
     fn respect_limits_keeps_the_in_range_solution() {
         let mut rng = Rng(0x0F0F_1234_ABCD_9876);
         for _ in 0..100 {
@@ -951,8 +1078,17 @@ mod tests {
         let mut rng = Rng(0x5555_AAAA_5555_AAAA);
         let q = rng.q5(0.8);
         let target = arm.fk(&q);
-        let sols = arm.ik(&target, None, None, false, true, POLICY, 15);
+        let sols = arm.ik_all(&target, None, false, true, POLICY, 15);
         assert!(sols.iter().flatten().any(|s| q_eq_mod(s, &q, 1e-5)));
+        // The single-solution entry point, through the facade (TCP offset, continuity bound).
+        let mut seed = q;
+        for v in seed.iter_mut() {
+            *v += 0.1;
+        }
+        for kind in [IkKind::Fast, IkKind::Near] {
+            let one = arm.ik_one(&target, &seed, kind, POLICY).expect("ik_one");
+            assert!(q_eq_mod(&one, &q, 1e-4), "{kind:?}: {one:?} vs {q:?}");
+        }
     }
 
     // ---- leniency: tolerance policy and nearest-reachable ----

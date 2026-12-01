@@ -6,6 +6,7 @@
 //!
 //! `nominal_chain()` (the kinematic-calibration starting point) is not provided.
 
+use dexhal::math::model::IkKind;
 use dexhal::math::{ArmModel, JointLimit, Pose, TolerancePolicy};
 
 use super::model;
@@ -36,23 +37,28 @@ impl ArmModel<DOF, MAX_SOLUTIONS> for So101 {
 
     /// `allow_refinement` is ignored: every IK candidate is a numeric fit, so it is always polished.
     #[inline]
-    fn flange_solve(
+    fn flange_all(
         target: &Pose,
-        max_solutions: Option<usize>,
         q_seed: Option<&[f64; DOF]>,
         respect_limits: bool,
         _allow_refinement: bool,
         policy: TolerancePolicy,
         refinement_max_iters: usize,
     ) -> [Option<[f64; DOF]>; MAX_SOLUTIONS] {
-        model::solve(
-            target,
-            max_solutions,
-            q_seed,
-            respect_limits,
-            policy,
-            refinement_max_iters,
-        )
+        model::solve(target, None, q_seed, respect_limits, policy, refinement_max_iters)
+    }
+
+    /// `Fast` polishes the seed alone and falls back to the enumeration; `Near` enumerates (see
+    /// [`model::solve_one`]).
+    #[inline]
+    fn flange_one(
+        target: &Pose,
+        q_seed: &[f64; DOF],
+        kind: IkKind,
+        policy: TolerancePolicy,
+        refinement_max_iters: usize,
+    ) -> Option<[f64; DOF]> {
+        model::solve_one(target, q_seed, kind, policy, refinement_max_iters)
     }
 
     #[inline]
