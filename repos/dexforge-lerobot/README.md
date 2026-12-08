@@ -78,34 +78,12 @@ the gripper jaw's mass is folded into `gripper_link`, and the massless `gripper_
 its all-zero inertial. The tests compare against Pinocchio on the **unmodified** upstream URDF;
 the measured effect of those changes is <= 1.6e-5 on FK and <= 4.3e-6 N*m on the dynamics.
 
-## The real arm
-
-Two Python scripts in `tools/`, both run with **LeRobot's interpreter** (the dexforge bindings are
-found in dexforge's `.venv`; nothing is installed into LeRobot's environment):
-
-* `so101_probe.py` is read-only: servo scan and status, calibration, and live joint angles in the
-  convention this model uses. It never writes a register.
-* `so101_bridge.py` plans moves with this model and sends them through LeRobot. It is a **dry run
-  unless `--live`**; targets must lie inside the model's limits, moves are capped (15 deg per joint,
-  25 deg for a Cartesian move, 30 mm), motion is a minimum-jerk path at <= 15 deg/s with LeRobot's
-  `max_relative_target` (a float) on every command, a lagging joint stops the run, the gripper is
-  never commanded, and torque is never switched off by the script (a limp arm falls; use `release`).
-
-LeRobot's zero and signs for the five joints match this model (checked by moving each joint by
-hand: lift + is forward, pan + is clockwise from above, wrist_flex + is toward the front, wrist_roll
-+ is clockwise seen from the tip; upright is lift ~0 / elbow ~-90). The real servos reach a few
-degrees past the model's limits (pan to ~120, wrist_flex to ~100); the bridge clamps to the model's.
-Cartesian moves hold the orientation, which a five-joint arm can only do at a cost in wrist and
-elbow motion, and are ill-conditioned near the fully upright pose (a 20 mm drop from straight up asks
-for a 74 deg elbow swing and is refused): start Cartesian tests from a bent pose.
-
 ## What is not done
 
 * **Hardware I/O.** `So101Driver` has the manifest and buffer contract, but `connect`,
   `read_state` and `write_command` return `ArmError::NotSupported`. The real arm is Feetech
   STS3215 servos on a serial bus, normally driven from Python by LeRobot; no Rust driver exists.
   The MuJoCo simulator (`tools/sim.py --arm so101`) implements the same contract instead.
-  A Python bridge to the real arm exists instead: `tools/so101_bridge.py` (below).
 * **Manifest values.** `limits.velocity` / `limits.effort` are the URDF's CAD placeholders
   (10 rad/s, 10 N*m), not STS3215 ratings; the control rate, latency and acceleration limit are
   assumed simulation defaults. All are marked in `rust/manifest.yaml`. Replace them before any
@@ -113,8 +91,6 @@ for a 74 deg elbow swing and is refused): start Cartesian tests from a bent pose
 * **Calibration.** Joint zero offsets follow LeRobot's `new_calib` convention (`lerobot-calibrate`
   writes the arm's own); nothing here measures your arm's actual kinematics, and there is no camera /
   hand-eye calibration.
-* **The bridge has only been dry-run.** No `--live` move has been made yet; the manifest limits above
-  are not the servos' real ones.
 * `nominal_chain()` for kinematic calibration is not provided for the five-joint arm.
 * `solve_nearest` is an unconstrained fit followed by a clamp, not a joint-limit-constrained
   optimum. From the seed an exact pose costs about 2 us; when the seed's fit is not exact it tries
