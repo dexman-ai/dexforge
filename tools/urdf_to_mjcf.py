@@ -78,10 +78,11 @@ class _Joint:
 
 
 def find_mesh(urdf: Path, filename: str) -> Optional[Path]:
-    """A URDF mesh path is absolute, or relative to a folder above the URDF (its repository root)."""
+    """A URDF mesh path is absolute (used as written), or relative to a folder above the URDF (its
+    repository root). ``None`` for a relative path that is in none of them."""
     path = Path(filename)
     if path.is_absolute():
-        return path if path.is_file() else None
+        return path
     for base in Path(urdf).resolve().parents:
         if (base / path).is_file():
             return base / path

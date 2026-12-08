@@ -105,7 +105,7 @@ def _link_meshes(urdf: Path, name: str) -> dict:
             filename = mesh.get("filename")
             local = f"tools/meshes/{name}/{Path(filename).stem}.stl"
             stl = G.find_mesh(urdf, local) or G.find_mesh(urdf, filename)
-            if stl is None or stl.suffix.lower() != ".stl" or mesh.get("scale") not in (None, "1 1 1"):
+            if stl is None or not stl.is_file() or stl.suffix.lower() != ".stl" or mesh.get("scale") not in (None, "1 1 1"):
                 continue
             org = node.find("origin")
             xyz = gd._parse_triple(org.get("xyz") if org is not None else None, (0, 0, 0))
