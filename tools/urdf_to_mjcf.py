@@ -12,7 +12,7 @@ The URDF stays the single source of truth; this only translates it:
 * revolute joints become hinges with the URDF limits, damping and axis;
 * one ``<motor>`` per hinge, ``ctrlrange = +-effort`` (the URDF effort limit);
 * ``<visual>`` meshes (STL, paths relative to the repository root) become non-colliding visual geoms;
-  a mesh that cannot be found is left out with a warning;
+  a mesh that is missing or unreadable is left out with a warning;
 * the end-effector link gets a ``tcp`` site, used to read the TCP pose back.
 
 Joint ``armature`` defaults to 0 so MuJoCo's mass matrix equals the generated
@@ -78,15 +78,13 @@ class _Joint:
 
 
 def find_mesh(urdf: Path, filename: str) -> Optional[Path]:
-    """A URDF mesh path is absolute (used as written), or relative to a folder above the URDF (its
-    repository root). ``None`` for a relative path that is in none of them."""
+    """The file for a URDF mesh path: absolute, or relative to a folder above the URDF (its repository
+    root). ``None`` if there is no such file, or MuJoCo cannot read its format."""
     path = Path(filename)
-    if path.is_absolute():
-        return path
-    for base in Path(urdf).resolve().parents:
-        if (base / path).is_file():
-            return base / path
-    return None
+    if path.suffix.lower() not in (".stl", ".obj", ".msh"):
+        return None
+    candidates = [path] if path.is_absolute() else [base / path for base in Path(urdf).resolve().parents]
+    return next((p for p in candidates if p.is_file()), None)
 
 
 def build_mjcf(urdf: Path, ee_link: str, armature: float = 0.0, timestep: float = 0.001) -> str:
@@ -153,7 +151,7 @@ def build_mjcf(urdf: Path, ee_link: str, armature: float = 0.0, timestep: float 
             motors.append(f'    <motor name="{joint.name}" joint="{joint.name}" gear="1"{ctrl}/>')
         mesh = find_mesh(urdf, link.mesh) if link.mesh else None
         if link.mesh and mesh is None:
-            warnings.warn(f"mesh not found, not drawn: {link.mesh}")
+            warnings.warn(f"mesh missing or unsupported, not drawn: {link.mesh}")
         if mesh is not None:
             out.append(
                 f'{ind}  <geom type="mesh" mesh="{mesh_name(str(mesh))}" contype="0" conaffinity="0" '
