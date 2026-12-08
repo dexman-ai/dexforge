@@ -29,6 +29,7 @@ import re
 import struct
 import sys
 from dataclasses import dataclass
+from importlib import metadata
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence, Tuple
 
@@ -42,7 +43,13 @@ FORMAT_VERSION = 1
 
 
 def iter_oem_driver_roots(repo_root: Path) -> Iterable[Path]:
-    """Yield ``repos/dexforge-*/rust/src/drivers`` directories for every OEM package."""
+    """Yield every OEM ``rust/src/drivers`` directory under *repo_root*.
+
+    Covers ``repos/dexforge-*`` in a dexforge checkout and a vendor repository's own ``rust/``.
+    """
+    own = repo_root / "rust" / "src" / "drivers"
+    if own.is_dir():
+        yield own
     repos = repo_root / "repos"
     if repos.is_dir():
         for drivers in sorted(repos.glob("dexforge-*/rust/src/drivers")):
@@ -92,16 +99,22 @@ class IKDataset:
 
 
 def get_locked_ssik_version(repo_root: Optional[Path] = None) -> str:
-    """Read the pinned ssik version from ``pyproject.toml``."""
-    root = repo_root or _REPO_ROOT
-    pyproject_file = root / "pyproject.toml"
-    if not pyproject_file.is_file():
-        raise FileNotFoundError(f"pyproject.toml not found at {pyproject_file}")
-    content = pyproject_file.read_text(encoding="utf-8")
-    match = re.search(r'["\']ssik==([^"\'\s]+)["\']', content)
+    """The pinned ssik version.
+
+    Read from ``pyproject.toml`` in a dexforge checkout; from this package's own metadata when
+    there is none (installed package, or a vendor repository).
+    """
+    pyproject_file = (repo_root or _REPO_ROOT) / "pyproject.toml"
+    if pyproject_file.is_file():
+        source = str(pyproject_file)
+        content = pyproject_file.read_text(encoding="utf-8")
+    else:
+        source = "the installed dexforge package"
+        content = " ".join(f'"{r}"' for r in metadata.requires("dexforge") or [])
+    match = re.search(r'["\']ssik==([^"\'\s;]+)["\']', content)
     if match:
         return match.group(1)
-    raise ValueError(f"Could not find 'ssik==<version>' in {pyproject_file}")
+    raise ValueError(f"Could not find 'ssik==<version>' in {source}")
 
 
 def get_installed_ssik_version(repo_root: Optional[Path] = None) -> str:

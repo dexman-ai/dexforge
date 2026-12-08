@@ -1,0 +1,11 @@
+[package]
+name = "dexhal-testkit"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Test harnesses shared by dexforge vendor crates (a dev-dependency)."
+license = "BSD-3-Clause"
+publish = false
+
+[dependencies]
+dexhal = { path = ".." }
