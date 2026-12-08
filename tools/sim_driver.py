@@ -40,6 +40,7 @@ import mujoco
 import numpy as np
 from scipy.spatial.transform import Rotation as R
 
+import sim_arms
 import urdf_to_mjcf as G
 
 # Fault codes written to ``state.fault_code`` (0.0 = healthy).
@@ -51,32 +52,8 @@ FAULT_SIM_ERROR = 4.0  # the control loop raised (for example physics diverged);
 
 ROBOT_MODE_RUNNING = 7.0  # UR convention
 
-# arm -> (bindings module, MJCF-builder arm key, initial joints)
-_ARMS = {
-    "ur5": ("dexforge_ur", "ur5", [0.0, -math.pi / 2, math.pi / 2, -math.pi / 2, -math.pi / 2, 0.0]),
-    "ur3e": ("dexforge_ur", "ur3e", [0.0, -math.pi / 2, math.pi / 2, -math.pi / 2, -math.pi / 2, 0.0]),
-    # SO-ARM101: five joints (the gripper jaw is not simulated); ready pose, tool pointing forward
-    "so101": ("dexforge_lerobot", "so101", [0.0, -0.3, 0.5, -0.2, 0.0]),
-}
-
-# PD natural frequency (rad/s) of the tracking controller, per arm; 30 unless listed.
-_DEFAULT_WN = {"so101": 20.0}
-
-# Arms whose tracking controller uses the full mass matrix (computed torque) instead of its diagonal.
-# Diagonal-mass gains ignore the inertial coupling between joints, which is mild for the UR arms at
-# their 500 Hz but is not for the light SO-101 at 100 Hz: with them 8 of 30 random workspace targets
-# never settled at 8 rad/s (5 of 30 even at 4 rad/s), while computed torque settled all of them at
-# every natural frequency tried up to 30 rad/s (tools/tests/test_sim_so101.py keeps a regression).
-_FULL_MASS_CONTROL = {"so101"}
-
-# (position m, orientation rad) a Cartesian command may miss by and still be executed, per arm. Only
-# arms that cannot reach every pose need it: the five-joint SO-101 reaches a 5-D subset of SE(3), so a
-# pose from a camera, a teleop device or a typed command is almost never exactly reachable. The sim then
-# moves to the nearest reachable configuration (``ik_project``) and reports what it reached in
-# ``tcp_pose``; a command that misses by more is rejected like an unreachable one. These numbers are a
-# simulation default, not a property of the hardware. Arms not listed (the UR arms reach every pose in
-# their workspace) keep the exact behaviour.
-_DEFAULT_IK_TOLERANCE = {"so101": (0.005, 0.1)}
+# The arms and their settings come from the vendors' descriptions (see sim_arms), none from here.
+ARMS = sim_arms.load()
 
 # command mode -> the target field it needs (finite), for the modes this sim executes
 _MODE_TARGET = {"joint_pos": "target_q", "joint_vel": "target_qd", "cartesian_pose": "target_pose"}
@@ -87,7 +64,7 @@ class SimDriver:
 
     def __init__(
         self,
-        arm: str = "ur5",
+        arm: Optional[str] = None,
         *,
         realtime: bool = False,
         wn: Optional[float] = None,
@@ -97,15 +74,18 @@ class SimDriver:
         ik_tolerance="default",
         full_mass: Optional[bool] = None,
     ) -> None:
-        if arm not in _ARMS:
-            raise ValueError(f"unknown arm {arm!r}; supported: {sorted(_ARMS)}")
-        mod_name, self._arm_key, home = _ARMS[arm]
-        self._mod = importlib.import_module(mod_name)
+        if arm is None:
+            arm = next(iter(ARMS), None)  # the first described arm
+        if arm not in ARMS:
+            raise ValueError(f"unknown arm {arm!r}; supported: {sorted(ARMS)}")
+        spec = ARMS[arm]
+        self._arm_key, home = arm, spec.home
+        self._mod = importlib.import_module(spec.module)
         self._math = getattr(self._mod, arm)
         self.arm = arm
         self.realtime = realtime
-        self._wn, self._zeta = (_DEFAULT_WN.get(arm, 30.0) if wn is None else wn), zeta
-        self._full_mass = (arm in _FULL_MASS_CONTROL) if full_mass is None else bool(full_mass)
+        self._wn, self._zeta = (spec.wn if wn is None else wn), zeta
+        self._full_mass = spec.full_mass if full_mass is None else bool(full_mass)
 
         self._manifest: Dict = self._math.manifest()
         m = self._manifest
@@ -123,7 +103,7 @@ class SimDriver:
             raise ValueError(f"manifest acceleration_limits must be finite and positive, got {self._amax[: self.dof]}")
         self._effort = np.array(m["effort_limits"])
         # (position m, orientation rad), or None for the exact behaviour
-        tol = _DEFAULT_IK_TOLERANCE.get(arm) if ik_tolerance == "default" else ik_tolerance
+        tol = spec.ik_tolerance if ik_tolerance == "default" else ik_tolerance
         if tol is not None:
             tol = (float(tol[0]), float(tol[1]))
             if not (all(np.isfinite(tol)) and min(tol) >= 0.0):

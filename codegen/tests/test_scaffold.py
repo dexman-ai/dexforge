@@ -36,8 +36,6 @@ def test_render_sections():
 
 # Every in-repo arm: (oem, arm). Their `arm.rs` must be exactly the template output.
 _IN_REPO_ARMS = [
-    ("ur", "ur5"),
-    ("ur", "ur3e"),
     ("unitree", "z1"),
     ("agilex", "piper"),
     ("franka", "franka_panda"),

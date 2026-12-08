@@ -35,7 +35,7 @@ class Client:
         import importlib
 
         self.drv, self._wait = drv, wait
-        mod = importlib.import_module(S._ARMS[drv.arm][0])
+        mod = importlib.import_module(S.ARMS[drv.arm].module)
         self._cmd, self._st = mod.command_layout(), mod.state_layout()
         self._codes = getattr(mod, drv.arm).control_modes()
         self._fk_pose = getattr(mod, drv.arm).fk_pose
@@ -75,7 +75,7 @@ def demo(c: Client) -> int:
         [-0.5, 0.2, 0.2, -0.3, 0.3, -0.3],
         [0.0, -0.3, 0.4, 0.2, 0.0, 0.0],
     ]
-    deltas = [d[:n] for d in deltas]  # arms with fewer than 6 joints use the leading joints
+    deltas = [(d + [0.0] * n)[:n] for d in deltas]  # fewer joints use the leading ones; extra joints hold still
     failures = 0
     for i, dq in enumerate(deltas, 1):
         goal = q0 + np.array(dq)
@@ -176,12 +176,14 @@ def repl(c: Client, home: np.ndarray, readline=input) -> None:
 
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--arm", default="ur5", choices=sorted(S._ARMS))
+    ap.add_argument("--arm", default=next(iter(S.ARMS), None), choices=sorted(S.ARMS))
     ap.add_argument("--headless", action="store_true", help="no viewer; run the demo as fast as possible")
     ap.add_argument("--demo", action=argparse.BooleanOptionalAction, default=True, help="run the demo client")
     ap.add_argument("--interactive", action="store_true", help="type commands in the terminal (no demo)")
     ap.add_argument("--seconds", type=float, default=None, help="with the viewer (not --interactive): close after this long")
     ap.add_argument("--render", type=Path, help="write a PNG of the final pose and exit (implies --headless)")
+    if not S.ARMS:
+        ap.error("no arms found: run from a vendor repository or set DEXFORGE_SIM_PATH")
     args = ap.parse_args(argv)
     headless = args.headless or args.render is not None
 
@@ -235,20 +237,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     return 1 if failures else 0
 
 
-# arm -> (look-at point, distance, azimuth, elevation) of the render camera
-_CAMERA = {
-    "default": ([0.0, 0.0, 0.4], 2.2, 135, -20),
-    "so101": ([0.15, 0.0, 0.12], 0.9, 135, -20),  # a ~40 cm arm
-}
-
-
 def _render(drv: S.SimDriver, out: Path) -> None:
     import mujoco
     from PIL import Image
 
     r = mujoco.Renderer(drv.model, height=480, width=640)
     cam = mujoco.MjvCamera()
-    lookat, cam.distance, cam.azimuth, cam.elevation = _CAMERA.get(drv.arm, _CAMERA["default"])
+    lookat, cam.distance, cam.azimuth, cam.elevation = S.ARMS[drv.arm].camera
     cam.lookat[:] = lookat
     with drv.physics_lock:
         r.update_scene(drv.data, cam)

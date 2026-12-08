@@ -1,0 +1,12 @@
+{
+  "so101": {
+    "module": "dexforge_lerobot",
+    "urdf": "../rust/src/so101/so101.urdf",
+    "ee_link": "gripper_frame_link",
+    "home": [0.0, -0.3, 0.5, -0.2, 0.0],
+    "wn": 20.0,
+    "full_mass": true,
+    "ik_tolerance": [0.005, 0.1],
+    "camera": [[0.15, 0.0, 0.12], 0.9, 135, -20]
+  }
+}

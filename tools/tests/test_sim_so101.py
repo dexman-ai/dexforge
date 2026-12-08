@@ -440,9 +440,6 @@ def test_tolerance_is_validated():
         S.SimDriver(ARM, ik_tolerance=(-0.1, 0.1))
     with pytest.raises(ValueError):
         S.SimDriver(ARM, ik_tolerance=(float("nan"), 0.1))
-    with pytest.raises(ValueError):  # the UR bindings have no nearest-reachable IK, and need none
-        S.SimDriver("ur5", ik_tolerance=(0.005, 0.1))
-    assert S.SimDriver("ur5").ik_tolerance is None  # the UR arms keep the exact behaviour
 
 
 def test_out_of_limits_is_rejected(drv):
@@ -508,7 +505,6 @@ def test_tracking_settles_everywhere_in_the_workspace():
 def test_the_default_controller_is_computed_torque():
     d = S.SimDriver(ARM)
     assert d._full_mass and d._wn == 20.0
-    assert not S.SimDriver("ur5")._full_mass  # the UR arms keep their diagonal-mass gains
 
 
 def test_sim_entry_point_demo_passes_headless(capsys):

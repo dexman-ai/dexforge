@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=61", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dexforge-sim"
+version = "0.1.0"
+description = "Arm-agnostic MuJoCo simulator behind the dexhal driver contract."
+requires-python = ">=3.9"
+license = { text = "BSD-3-Clause" }
+dependencies = ["mujoco", "numpy", "scipy", "lxml", "pillow"]
+
+[project.scripts]
+dexforge-sim = "sim:main"
+
+[tool.setuptools]
+py-modules = ["sim", "sim_arms", "sim_driver", "urdf_to_mjcf"]

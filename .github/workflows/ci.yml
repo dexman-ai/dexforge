@@ -21,7 +21,6 @@ jobs:
       fail-fast: false
       matrix:
         oem:
-          - dexforge-ur
           - dexforge-agilex
           - dexforge-franka
           - dexforge-ufactory

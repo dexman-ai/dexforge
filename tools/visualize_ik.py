@@ -40,6 +40,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_REPO_ROOT / "codegen"))
 
 import generate_dynamics as gd  # noqa: E402
+import sim_arms  # noqa: E402
+import urdf_to_mjcf as G  # noqa: E402
 
 try:
     import mujoco
@@ -50,19 +52,6 @@ _CAPSULE_RADIUS = 0.022
 _JOINT_RADIUS = 0.032
 _AXIS_LEN = 0.08
 _FK_TOL = 1e-4
-_MESH_ROOT = _REPO_ROOT / "tools" / "meshes"
-
-# arm -> (OEM repo directory, Python package)
-_ARMS = {
-    "ur5": ("dexforge-ur", "dexforge_ur"),
-    "ur3e": ("dexforge-ur", "dexforge_ur"),
-    "z1": ("dexforge-unitree", "dexforge_unitree"),
-    "piper": ("dexforge-agilex", "dexforge_agilex"),
-    "franka_panda": ("dexforge-franka", "dexforge_franka"),
-    "xarm7": ("dexforge-ufactory", "dexforge_ufactory"),
-    "rizon4": ("dexforge-flexiv", "dexforge_flexiv"),
-    "rizon10": ("dexforge-flexiv", "dexforge_flexiv"),
-}
 
 
 @dataclass
@@ -103,7 +92,7 @@ def _joint_limits(urdf: Path) -> dict:
 
 
 def _link_meshes(urdf: Path, name: str) -> dict:
-    """Map URDF links to local ``tools/meshes/<arm>/<stem>.stl`` files, if present."""
+    """Map URDF links to their STL files (or ``tools/meshes/<arm>/<stem>.stl``), if present."""
     import xml.etree.ElementTree as ET
 
     out = {}
@@ -113,8 +102,10 @@ def _link_meshes(urdf: Path, name: str) -> dict:
             mesh = node.find("geometry/mesh") if node is not None else None
             if mesh is None:
                 continue
-            stl = _MESH_ROOT / name / (Path(mesh.get("filename")).stem + ".stl")
-            if not stl.is_file() or mesh.get("scale") not in (None, "1 1 1"):
+            filename = mesh.get("filename")
+            local = f"tools/meshes/{name}/{Path(filename).stem}.stl"
+            stl = G.find_mesh(urdf, local) or G.find_mesh(urdf, filename)
+            if stl is None or stl.suffix.lower() != ".stl" or mesh.get("scale") not in (None, "1 1 1"):
                 continue
             org = node.find("origin")
             xyz = gd._parse_triple(org.get("xyz") if org is not None else None, (0, 0, 0))
@@ -125,11 +116,11 @@ def _link_meshes(urdf: Path, name: str) -> dict:
 
 
 def load_arm(name: str) -> Arm:
-    if name not in _ARMS:
-        raise SystemExit(f"unknown arm {name!r}; known: {', '.join(_ARMS)}")
-    oem_dir, oem_pkg = _ARMS[name]
-    driver_dir = _REPO_ROOT / "repos" / oem_dir / "rust" / "src" / "drivers" / name
-    urdf = driver_dir / f"{name}.urdf"
+    arms = sim_arms.load()
+    if name not in arms:
+        raise SystemExit(f"unknown arm {name!r}; known: {', '.join(arms)}")
+    oem_pkg, urdf = arms[name].module, arms[name].urdf
+    driver_dir = urdf.parent
     base, ee = _read_endpoints(driver_dir)
     chain = gd.order_urdf_chain(gd.parse_urdf_joints(urdf), base, ee)
     declared = _joint_limits(urdf)
@@ -137,11 +128,7 @@ def load_arm(name: str) -> Arm:
     try:
         mod = getattr(importlib.import_module(oem_pkg), name)
     except ImportError:
-        raise SystemExit(
-            f"cannot import {oem_pkg}.{name}; build it first: "
-            f"the per-OEM Python bindings were removed; the UR bindings are built from "
-            f"tools/sim_bindings (see its README)"
-        )
+        raise SystemExit(f"cannot import {oem_pkg}.{name}; build that vendor's sim/bindings first")
     return Arm(name, chain, limits, mod.fk, mod.solve, chain[0].parent, _link_meshes(urdf, name))
 
 
@@ -496,7 +483,7 @@ def run_viewer(arm: Arm, model, data, rng: np.random.Generator, target: np.ndarr
 # --------------------------------------------------------------------------- #
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("--arm", default="ur5", help="arm name, e.g. ur5 (default)")
+    ap.add_argument("--arm", default=next(iter(sim_arms.load()), None), help="arm name (default: the first found)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--capsules", action="store_true", help="draw capsules even if meshes exist")
     ap.add_argument("--render", type=Path, help="write a PNG of the IK solutions and exit")

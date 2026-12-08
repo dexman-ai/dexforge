@@ -11,7 +11,8 @@ The URDF stays the single source of truth; this only translates it:
 * links with a ``<inertial>`` become bodies with ``<inertial fullinertia=...>``;
 * revolute joints become hinges with the URDF limits, damping and axis;
 * one ``<motor>`` per hinge, ``ctrlrange = +-effort`` (the URDF effort limit);
-* ``<visual>`` meshes (STL, repo-relative paths) become non-colliding visual geoms;
+* ``<visual>`` meshes (STL, paths relative to the repository root) become non-colliding visual geoms;
+  a mesh that cannot be found is left out with a warning;
 * the end-effector link gets a ``tcp`` site, used to read the TCP pose back.
 
 Joint ``armature`` defaults to 0 so MuJoCo's mass matrix equals the generated
@@ -25,6 +26,7 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import warnings
 from pathlib import Path
 from typing import Dict, List, Optional
 from xml.sax.saxutils import quoteattr
@@ -33,13 +35,10 @@ import numpy as np
 from lxml import etree
 from scipy.spatial.transform import Rotation as R
 
-REPO = Path(__file__).resolve().parents[1]
-# arm -> (URDF path, end-effector link)
-ARMS = {
-    "ur5": (REPO / "repos/dexforge-ur/rust/src/drivers/ur5/ur5.urdf", "ee_link"),
-    "ur3e": (REPO / "repos/dexforge-ur/rust/src/drivers/ur3e/ur3e.urdf", "ee_link"),
-    "so101": (REPO / "repos/dexforge-lerobot/rust/src/so101/so101.urdf", "gripper_frame_link"),
-}
+import sim_arms
+
+# arm -> (URDF path, end-effector link), from the vendors' descriptions
+ARMS = {name: (spec.urdf, spec.ee_link) for name, spec in sim_arms.load().items()}
 # Same value as dexhal's STANDARD_GRAVITY (the Arm model) and the bindings' default;
 # a test checks they agree.
 GRAVITY = (0.0, 0.0, -9.80665)
@@ -78,6 +77,17 @@ class _Joint:
         self.damping = float(d.get("damping", 0.0)) if d is not None else 0.0
 
 
+def find_mesh(urdf: Path, filename: str) -> Optional[Path]:
+    """A URDF mesh path is absolute, or relative to a folder above the URDF (its repository root)."""
+    path = Path(filename)
+    if path.is_absolute():
+        return path if path.is_file() else None
+    for base in Path(urdf).resolve().parents:
+        if (base / path).is_file():
+            return base / path
+    return None
+
+
 def build_mjcf(urdf: Path, ee_link: str, armature: float = 0.0, timestep: float = 0.001) -> str:
     root = etree.parse(str(urdf)).getroot()
     links: Dict[str, _Link] = {l.get("name"): _Link(l) for l in root.findall("link")}
@@ -99,7 +109,7 @@ def build_mjcf(urdf: Path, ee_link: str, armature: float = 0.0, timestep: float 
 
     def mesh_name(path: str) -> str:
         p = Path(path)
-        full = str(p if p.is_absolute() else REPO / p)
+        full = str(p)
         # name by stem, but never let two different files share a name
         stem, k = p.stem, 1
         while meshes.get(stem, full) != full:
@@ -140,9 +150,12 @@ def build_mjcf(urdf: Path, ee_link: str, armature: float = 0.0, timestep: float 
             eff = float(joint.limit.get("effort")) if joint.limit is not None else 0.0
             ctrl = f' ctrllimited="true" ctrlrange="{-eff:.12g} {eff:.12g}"' if eff > 0 else ""
             motors.append(f'    <motor name="{joint.name}" joint="{joint.name}" gear="1"{ctrl}/>')
-        if link.mesh:
+        mesh = find_mesh(urdf, link.mesh) if link.mesh else None
+        if link.mesh and mesh is None:
+            warnings.warn(f"mesh not found, not drawn: {link.mesh}")
+        if mesh is not None:
             out.append(
-                f'{ind}  <geom type="mesh" mesh="{mesh_name(link.mesh)}" contype="0" conaffinity="0" '
+                f'{ind}  <geom type="mesh" mesh="{mesh_name(str(mesh))}" contype="0" conaffinity="0" '
                 f'group="2" rgba="0.7 0.7 0.75 1"/>'
             )
         if link.name == ee_link:
@@ -175,7 +188,7 @@ def build_mjcf(urdf: Path, ee_link: str, armature: float = 0.0, timestep: float 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--arm", default="ur5", choices=sorted(ARMS))
+    ap.add_argument("--arm", default=next(iter(ARMS), None), choices=sorted(ARMS))
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--armature", type=float, default=0.0, help="joint armature, kg*m^2 (default 0)")
     args = ap.parse_args()

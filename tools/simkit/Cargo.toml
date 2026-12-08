@@ -1,0 +1,12 @@
+[package]
+name = "dexforge-simkit"
+version = "0.1.0"
+edition = "2021"
+description = "Arm-agnostic half of the simulator's Python bindings. Not part of the product crates."
+license = "BSD-3-Clause"
+publish = false
+
+[dependencies]
+pyo3 = "0.23"
+dexhal = { path = "../../dexhal" }
+nalgebra = { version = "0.33", default-features = false, features = ["libm"] }
