@@ -10,15 +10,9 @@ Parts of `dexhal` IK solvers are translated from ssik.
 
 ## Upstream URDF models
 
-The kinematic and inertial models in `repos/*/rust/src/drivers/*/*.urdf` derive from these upstream packages.
+`codegen/tests/fixtures/ur5.urdf`, a test fixture, derives from this upstream package. The arm
+drivers, with their models and notices, are in the vendor repositories.
 
-| Driver | Upstream | License |
+| File | Upstream | License |
 | :--- | :--- | :--- |
-| `franka_panda` | franka_description (frankarobotics) | Apache-2.0 |
-| `ur5` | Universal_Robots_ROS2_Description (UniversalRobots) | BSD-3-Clause |
-| `ur3e` | Universal_Robots_ROS2_Description (UniversalRobots), `ur_type:=ur3e`; meshes in `tools/meshes/ur3e/` | BSD-3-Clause |
-| `z1` | unitree_ros | BSD-3-Clause |
-| `piper` | piper_ros (agilexrobotics) | MIT |
-| `rizon4`, `rizon10` | flexiv_description (flexivrobotics) | Apache-2.0 |
-| `xarm7` | xArm-Developer/xarm_ros (UFACTORY, Copyright 2018) | BSD-3-Clause |
-| `so101` | SO-ARM100 (TheRobotStudio), `Simulation/SO101/so101_new_calib.urdf`; meshes in `tools/meshes/so101/` | Apache-2.0 |
+| `codegen/tests/fixtures/ur5.urdf` | Universal_Robots_ROS2_Description (UniversalRobots) | BSD-3-Clause |

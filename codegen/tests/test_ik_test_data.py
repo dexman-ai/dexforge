@@ -49,18 +49,6 @@ class IkTestDataTests(unittest.TestCase):
         self.assertEqual(unpacked.cases[0], cases[0])
         self.assertEqual(unpacked.cases[1], cases[1])
 
-    def test_all_committed_arms_match_locked_ssik_version(self) -> None:
-        locked = ik_test_data.get_locked_ssik_version(_REPO_ROOT)
-        arms = ik_test_data.verify_all_arms_ssik_version(_REPO_ROOT)
-        self.assertEqual(
-            set(arms),
-            {"franka_panda", "piper", "rizon10", "rizon4", "xarm7", "z1"},
-        )
-        for arm in arms:
-            ds = ik_test_data.load_arm_test_data(arm, _REPO_ROOT)
-            self.assertEqual(ds.ssik_version, locked)
-            self.assertEqual(len(ds.cases), 500)
-
     def test_version_mismatch_raises(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

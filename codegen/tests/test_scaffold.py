@@ -17,7 +17,7 @@ _REPO = _CODEGEN.parent
 sys.path.insert(0, str(_CODEGEN))
 import scaffold as S  # noqa: E402
 
-UR5_URDF = _REPO / "repos" / "dexforge-ur" / "rust" / "src" / "drivers" / "ur5" / "ur5.urdf"
+UR5_URDF = _CODEGEN / "tests" / "fixtures" / "ur5.urdf"
 UR5_ARTIFACT = Path(ssik.__file__).resolve().parent / "prebuilt" / "universal_robots" / "ur5_ik.py"
 
 
@@ -34,27 +34,15 @@ def test_render_sections():
         S.render("{{#missing}}\nx\n{{/missing}}\n", {})
 
 
-# Every in-repo arm: (oem, arm). Their `arm.rs` must be exactly the template output.
-_IN_REPO_ARMS = [
-    ("unitree", "z1"),
-    ("agilex", "piper"),
-    ("franka", "franka_panda"),
-    ("ufactory", "xarm7"),
-    ("flexiv", "rizon4"),
-    ("flexiv", "rizon10"),
-]
-
-
-@pytest.mark.parametrize("oem, arm", _IN_REPO_ARMS)
-def test_in_repo_arm_rs_matches_template(oem, arm):
-    lay = S.make_layout(_REPO / "repos", oem, arm)
-    if not lay.artifact.is_file() or not lay.urdf.is_file():
-        pytest.skip(f"{arm} artifact / URDF not available")
-    info = S.inspect_artifact(lay.artifact, arm)
-    generated = S.generate_arm_rs(info, lay.artifact, S.urdf_has_dynamics(lay.urdf, info.base_link, info.ee_link))
-    current = (lay.driver_dir / "arm.rs").read_text(encoding="utf-8").replace("\r\n", "\n")
-    assert current == generated, f"{arm}/arm.rs drifted from codegen/templates/arm/arm.rs.tmpl; rerun scaffold --only arm.rs"
-    if info.dof == 6:
+# What the `arm.rs` template emits for 6R and 7R arms, using ssik's bundled artifacts. Each vendor
+# repository checks that its committed `arm.rs` is exactly the template output.
+@pytest.mark.parametrize("arm, dof", [("ur5", 6), ("franka_panda", 7)])
+def test_arm_rs_template_by_joint_count(arm, dof):
+    artifact = Path(ssik.__file__).resolve().parent / "prebuilt" / f"{arm}_ik.py"
+    info = S.inspect_artifact(artifact, arm)
+    assert info.dof == dof
+    generated = S.generate_arm_rs(info, artifact, True)
+    if dof == 6:
         assert "|| ik_solver::raw_candidates(target, policy)" in generated
         assert "LOCKED_JOINT" not in generated
     else:
