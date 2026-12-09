@@ -1,9 +1,10 @@
 # Master prompt — generate a dexhal OEM driver crate
 
 You are a coding agent producing (or extending) the vendor crate
-`repos/dexforge-<oem>/` for one arm `<arm>`. Work autonomously with your own
-file and shell tools; run every command from the repository root. You are done
-only when `cargo test --manifest-path repos/dexforge-<oem>/Cargo.toml` passes.
+the repository `dexforge-<oem>` for one arm `<arm>`. Work autonomously with your own
+file and shell tools. Run `scaffold.py` from the dexforge source checkout and every
+other command from the root of `dexforge-<oem>`. You are done only when `cargo test`
+passes there.
 
 Read first: [`README.md`](README.md) (architecture and target layout),
 [`dexhal/README.md`](../dexhal/README.md) (driver contract),
@@ -13,7 +14,7 @@ Read first: [`README.md`](README.md) (architecture and target layout),
 
 | Input | Use |
 | :--- | :--- |
-| `--oem`, `--arm` | Crate `repos/dexforge-<oem>`, module `drivers/<arm>` (snake_case). |
+| `--oem`, `--arm` | Repository `dexforge-<oem>`, module `drivers/<arm>` (snake_case). |
 | URDF + `--base` / `--ee` links | Kinematic chain, limits, `<inertial>` data. |
 | OEM data sheet / manifest values | `control_freq_hz`, `control_modes`, latency cycles, acceleration (and jerk) limits, sensing / native capabilities. |
 | OEM hardware API / protocol spec | `ArmDriver::{connect, disconnect, read_state, write_command}` and optional native hooks. |
@@ -37,7 +38,7 @@ Ask for any missing input rather than inventing hardware facts. Never edit
   `dls_ik`. See `translate_ssik_artifact.md` section 2.
 - Do not hand-edit generated files: `arm.rs`, `generated_*.rs`, `test_data.*`,
   `dynamics_*`, `consts.rs` / `pq.rs`. Fix the generator inputs and rerun.
-- The existing driver repos (`repos/dexforge-*`) predate dexhal and carry their
+- The existing driver repos (`dexman-ai/dexforge-*`) predate dexhal and carry their
   own math copies; their `ik_solver.rs`, `generate_code.py`,
   `generate_test_data.py`, IK tests and dynamics tests are valid references for
   the *algorithm*, but rewrite their `crate::math::...` imports to `dexhal::math`.
@@ -45,9 +46,9 @@ Ask for any missing input rather than inventing hardware facts. Never edit
 ## Step 1 — ssik artifact and family
 
 ```sh
-python codegen/ik_test_data.py --check          # installed ssik == pyproject.toml
-python codegen/ssik_artifact.py build --urdf <urdf> --base <base> --ee <ee> --out /tmp/<arm>_ik.py
-python codegen/ssik_artifact.py inspect /tmp/<arm>_ik.py --arm <arm>
+python <dexforge>/codegen/ik_test_data.py --check   # installed ssik == dexforge's pyproject.toml
+python -m codegen.ssik_artifact build --urdf <urdf> --base <base> --ee <ee> --out /tmp/<arm>_ik.py
+python -m codegen.ssik_artifact inspect /tmp/<arm>_ik.py --arm <arm>
 ```
 
 `inspect` reports `DOF`, `MAX_SOLUTIONS`, joint names/limits and the solver
@@ -55,10 +56,10 @@ family with its reference arm:
 
 | Category | ssik solver | Reference | `MAX_SOLUTIONS` | Baked constants |
 | :--- | :--- | :--- | :--- | :--- |
-| 1 — closed-form 6R (`ikgeo` SP6) | `ikgeo.three_parallel`, `ikgeo.spherical_*` | `ur5` (`repos/dexforge-ur`) | 16 | — |
-| 2 — general 6R (`ikgeo.general_6r`) | `ikgeo.general_6r` | `piper` (`repos/dexforge-agilex`) | 16 | `pq.rs` |
-| 3 — joint-lock 7-DOF, SP6 inner | `jointlock.*` | `franka_panda` (`repos/dexforge-franka`); also `xarm7` | 128 | `consts.rs` |
-| 4 — joint-lock 7-DOF, Raghavan-Roth inner | `jointlock.*` (`raghavan_roth` inner) | `rizon4` (`repos/dexforge-flexiv`) | 256 | `consts.rs`, `pq.rs` |
+| 1 — closed-form 6R (`ikgeo` SP6) | `ikgeo.three_parallel`, `ikgeo.spherical_*` | `ur5` (`dexforge-ur`) | 16 | — |
+| 2 — general 6R (`ikgeo.general_6r`) | `ikgeo.general_6r` | `piper` (`dexforge-agilex`) | 16 | `pq.rs` |
+| 3 — joint-lock 7-DOF, SP6 inner | `jointlock.*` | `franka_panda` (`dexforge-franka`); also `xarm7` | 128 | `consts.rs` |
+| 4 — joint-lock 7-DOF, Raghavan-Roth inner | `jointlock.*` (`raghavan_roth` inner) | `rizon4` (`dexforge-flexiv`) | 256 | `consts.rs`, `pq.rs` |
 
 `seven_r.srs*` solvers (iiwa-like) have no in-repo reference yet; `inspect`
 maps them to category 3 and says so — confirm `MAX_SOLUTIONS` against the
@@ -67,16 +68,26 @@ artifact before relying on it.
 ## Step 2 — scaffold (deterministic)
 
 ```sh
-python codegen/scaffold.py --oem <oem> --arm <arm> --urdf <urdf> --base <base> --ee <ee> \
-    [--artifact /tmp/<arm>_ik.py]
+python <dexforge>/codegen/scaffold.py --repos-dir <folder holding dexforge-<oem>> \
+    --oem <oem> --arm <arm> --urdf <urdf> --base <base> --ee <ee> [--artifact /tmp/<arm>_ik.py]
 ```
 
-Creates the vendor crate if missing, copies `<arm>.urdf` and
+Each vendor repository is standalone. `cargo test`, regenerating files and (for
+`dexforge-lerobot`) the simulator need no dexforge checkout: `dexhal` is a git dependency
+and the `codegen` package comes from the repository's `requirements.txt`. Only
+`scaffold.py` needs a dexforge *source checkout*, because it reads `dexhal`'s contract
+version and the installed package has no `dexhal`. The checkout can be anywhere; point
+`--repos-dir` at the folder that holds the vendor repository, which must be named
+`dexforge-<oem>` (the default is the folder that contains the checkout). A new
+repository depends on `dexhal` by git tag (`--dexhal-git` / `--dexhal-tag`), so it builds
+without the checkout once it exists.
+
+Creates the vendor repository if missing (including `requirements.txt` and `.gitignore`), copies `<arm>.urdf` and
 `codegen/<arm>_ik.py` into `drivers/<arm>/` (building the artifact when
 `--artifact` is omitted), registers the arm in `drivers/mod.rs` / `lib.rs`, and
 writes `mod.rs`, `driver.rs` (stub), `manifest.yaml` (draft),
 `codegen/generate_test_data.py` and `rust/tests/perf.rs`. The perf file is
-created once with the shared `dexhal/perf/arm_timing.rs` harness; each scaffolded
+created once and uses the shared `dexhal_testkit::arm_timing` harness; each scaffolded
 arm appends its own `<arm>_arm_timing` test, skipped if already present. It always regenerates `arm.rs`: the
 `ArmModel` impl (`NAME`, `JOINT_LIMITS`, `HAS_DYNAMICS`, every `flange_*` hook)
 and `nominal_chain()`. Existing files are kept unless `--force`; use
@@ -143,17 +154,17 @@ and `nominal_chain()`. Existing files are kept unless `--force`; use
 ## Step 4 — generate and verify
 
 ```sh
-D=repos/dexforge-<oem>/rust/src/drivers/<arm>
+D=rust/src/drivers/<arm>
 python $D/codegen/generate_code.py                     # categories 2-4 only
-python codegen/generate_dynamics.py --artifact $D/codegen/<arm>_ik.py --urdf $D/<arm>.urdf \
+python -m codegen.generate_dynamics --artifact $D/codegen/<arm>_ik.py --urdf $D/<arm>.urdf \
     --base <base> --ee <ee> --arm <arm> --output $D/generated_dynamics.rs
 python $D/codegen/generate_test_data.py
-python codegen/generate_dynamics_test_data.py --urdf $D/<arm>.urdf --base <base> --ee <ee> \
+python -m codegen.generate_dynamics_test_data --urdf $D/<arm>.urdf --base <base> --ee <ee> \
     --output-dir $D --arm <arm> --samples 1000 --seed 0  # only when HAS_DYNAMICS
-cargo test --manifest-path repos/dexforge-<oem>/Cargo.toml
+cargo test
 ```
 
-`generate_dynamics.py` writes `generated_dynamics.rs` and the
+`codegen.generate_dynamics` writes `generated_dynamics.rs` and the
 `generated_kinematics.rs` re-export. Without `<inertial>` data the scaffold sets
 `HAS_DYNAMICS = false`: still run `generate_dynamics.py` (FK/Jacobian), skip the
 Pinocchio step.

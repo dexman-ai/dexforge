@@ -1,6 +1,5 @@
-//! IK and dynamics timing for the {{oem}} arms. Shared harness: `dexhal/perf/arm_timing.rs`.
+//! IK and dynamics timing for the {{oem}} arms. Shared harness: `dexhal_testkit::arm_timing`.
 //!
-//! Run: `cargo test --release --manifest-path repos/dexforge-{{oem}}/Cargo.toml --test perf -- --ignored --nocapture`
+//! Run: `cargo test --release --test perf -- --ignored --nocapture`
 
-#[path = "{{perf_harness}}"]
-mod arm_timing;
+use dexhal_testkit::arm_timing;

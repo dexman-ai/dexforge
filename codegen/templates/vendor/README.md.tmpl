@@ -1,12 +1,20 @@
 # dexforge-{{oem}}
 
-{{oem_title}} arm drivers for [`dexhal`](../../dexhal/README.md).
+{{oem_title}} arm drivers for [`dexhal`](https://github.com/dexman-ai/dexforge/tree/main/dexhal).
 
 The crate in `rust/` links against `dexhal` and owns only the arm-specific
 generated kinematics, analytical IK, dynamics and hardware I/O. It was
-scaffolded with `codegen/scaffold.py`; see `codegen/README.md` for the
-generation workflow.
+scaffolded with `codegen/scaffold.py` from the
+[dexforge](https://github.com/dexman-ai/dexforge) repository; see its
+`codegen/README.md` for the generation workflow.
+
+## Build and test
+
+`dexhal` is fetched by git tag (`{{dexhal_tag}}`), so this repository builds on its own:
 
 ```sh
-cargo test --manifest-path repos/dexforge-{{oem}}/Cargo.toml
+cargo test
 ```
+
+The Python scripts under `rust/src/drivers/*/codegen/` need dexforge's `codegen`
+package: `pip install -r requirements.txt`.

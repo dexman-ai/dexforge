@@ -43,10 +43,10 @@ Producing a new driver requires three inputs from the OEM (see [`dexhal/README.m
 
 ## Target Vendor Repository Structure
 
-Each OEM lives in its own repository under `repos/dexforge-<oem>/` (with [`repos/dexforge-ur`](../repos/dexforge-ur) as the reference partition and [`dexhal/mock/rust`](../dexhal/mock/rust) as the reference `ArmDriver` implementation):
+Each OEM lives in its own repository, `dexman-ai/dexforge-<oem>` (with [`dexforge-ur`](https://github.com/dexman-ai/dexforge-ur) as the reference partition and [`dexhal/mock/rust`](../dexhal/mock/rust) as the reference `ArmDriver` implementation):
 
 ```text
-repos/dexforge-<oem>/
+dexforge-<oem>/
 ├── Cargo.toml
 ├── README.md
 └── rust/
@@ -88,16 +88,16 @@ The master agent prompt guides the coding agent through four sequential phases t
 1. Verify the Python environment matches the locked `ssik` version in [`pyproject.toml`](../pyproject.toml).
 2. Run the `ssik` artifact builder against `<arm>.urdf` with `--base <base_link>` and `--ee <ee_link>` to produce `src/drivers/<arm>/codegen/<arm>_ik.py`:
    ```sh
-   python codegen/ssik_artifact.py build --urdf <arm>.urdf --base <base_link> --ee <ee_link> --out <arm>_ik.py
+   python -m codegen.ssik_artifact build --urdf <arm>.urdf --base <base_link> --ee <ee_link> --out <arm>_ik.py
    ```
    (`codegen/scaffold.py` runs the same build when no `--artifact` is given and copies the artifact and URDF into the driver directory.)
-3. Inspect the generated `<arm>_ik.py` (`python codegen/ssik_artifact.py inspect <arm>_ik.py`) to determine:
+3. Inspect the generated `<arm>_ik.py` (`python -m codegen.ssik_artifact inspect <arm>_ik.py`) to determine:
    - `DOF` (6 or 7) and `MAX_SOLUTIONS` (16 for 6-DOF, 128 for 7-DOF joint-lock with an SP6 inner solve, 256 with a Raghavan-Roth inner solve).
    - The kinematic solver family and its matching reference example in the repo (detected from the artifact's `SOLVER_NAME` and inner solver):
-     - **Category 1 — Closed-form 6R (`ikgeo` SP6: three-parallel / spherical wrist):** reference `ur5` (`repos/dexforge-ur`)
-     - **Category 2 — General 6R (`ikgeo.general_6r`, Raghavan-Roth):** reference `piper` (`repos/dexforge-agilex`)
-     - **Category 3 — Joint-lock 7-DOF (`jointlock.*`, `SP6` inner):** reference `franka_panda` (`repos/dexforge-franka`); `xarm7` (`repos/dexforge-ufactory`) is an alternate
-     - **Category 4 — Joint-lock 7-DOF (`jointlock.*`, Raghavan-Roth inner, e.g. Flexiv Rizon, Kassow):** reference `rizon4` (`repos/dexforge-flexiv`)
+     - **Category 1 — Closed-form 6R (`ikgeo` SP6: three-parallel / spherical wrist):** reference `ur5` (`dexforge-ur`)
+     - **Category 2 — General 6R (`ikgeo.general_6r`, Raghavan-Roth):** reference `piper` (`dexforge-agilex`)
+     - **Category 3 — Joint-lock 7-DOF (`jointlock.*`, `SP6` inner):** reference `franka_panda` (`dexforge-franka`); `xarm7` (`dexforge-ufactory`) is an alternate
+     - **Category 4 — Joint-lock 7-DOF (`jointlock.*`, Raghavan-Roth inner, e.g. Flexiv Rizon, Kassow):** reference `rizon4` (`dexforge-flexiv`)
 
 ### Step 2: Translate Analytical IK and Hardware I/O to Rust
 1. **Analytical IK (`ik_solver.rs`):**
@@ -109,7 +109,18 @@ The master agent prompt guides the coding agent through four sequential phases t
    - Implement `dexhal::math::ArmDriver` (`manifest`, `connect`, `disconnect`, `read_state`, `write_command`, `arm`, `arm_mut`) against the OEM hardware API documentation using zero-copy `CoreStateViewMut` and `CoreCommandView` buffer views.
 
 ### Step 3: Instantiate Per-Arm Codegen Scripts from Templates
-`codegen/scaffold.py` renders the templates in `codegen/templates/` (vendor crate skeleton, `mod.rs`, `driver.rs` stub, `manifest.yaml` draft with URDF velocity / effort limits, `codegen/generate_test_data.py`, `rust/tests/perf.rs` IK/dynamics timing test, and `arm.rs`). Then, using the selected reference arm's `codegen/` directory:
+
+Each vendor repository is standalone. `cargo test`, regenerating files and (for
+`dexforge-lerobot`) the simulator need no dexforge checkout: `dexhal` is a git dependency
+and the `codegen` package comes from the repository's `requirements.txt`. Only
+`scaffold.py` needs a dexforge *source checkout*, because it reads `dexhal`'s contract
+version and the installed package has no `dexhal`. The checkout can be anywhere; point
+`--repos-dir` at the folder that holds the vendor repository, which must be named
+`dexforge-<oem>` (the default is the folder that contains the checkout). A new
+repository depends on `dexhal` by git tag (`--dexhal-git` / `--dexhal-tag`), so it builds
+without the checkout once it exists.
+
+`codegen/scaffold.py` renders the templates in `codegen/templates/` (vendor crate skeleton, `mod.rs`, `driver.rs` stub, `manifest.yaml` draft with URDF velocity / effort limits, `codegen/generate_test_data.py`, `rust/tests/perf.rs` IK/dynamics timing test, `requirements.txt`, `.gitignore`, and `arm.rs`). Run it from a dexforge source checkout. Then, from the root of the vendor repository and using the selected reference arm's `codegen/` directory:
 1. **`generate_code.py`** *(when required by the solver family)*:
    - For 7-DOF joint-lock arms (`franka_panda`, `xarm7`, `rizon4`, `rizon10`) or Raghavan-Roth / polynomial arms (`piper`), instantiate `src/drivers/<arm>/codegen/generate_code.py` to precompute and bake locked/reversed 6R sub-chain geometry or polynomial coefficient matrices into `../consts.rs` or `../pq.rs`.
 2. **`generate_test_data.py`** *(required for all arms)*:
@@ -120,24 +131,24 @@ The coding agent executes the deterministic generators in order and runs the tes
 
 1. **Bake Solver Constants (if applicable):**
    ```sh
-   python repos/dexforge-<oem>/rust/src/drivers/<arm>/codegen/generate_code.py
+   python rust/src/drivers/<arm>/codegen/generate_code.py
    ```
    Produces `consts.rs` / `pq.rs`.
 
 2. **Compile Symbolic Kinematics & Dynamics (SymPy):**
    ```sh
-   python codegen/generate_dynamics.py \
-       --artifact repos/dexforge-<oem>/rust/src/drivers/<arm>/codegen/<arm>_ik.py \
-       --urdf repos/dexforge-<oem>/rust/src/drivers/<arm>/<arm>.urdf \
+   python -m codegen.generate_dynamics \
+       --artifact rust/src/drivers/<arm>/codegen/<arm>_ik.py \
+       --urdf rust/src/drivers/<arm>/<arm>.urdf \
        --base <base_link> --ee <ee_link> \
-       --output repos/dexforge-<oem>/rust/src/drivers/<arm>/generated_dynamics.rs
+       --output rust/src/drivers/<arm>/generated_dynamics.rs
    ```
    Produces `generated_dynamics.rs` (`DOF`, `fk`, `jacobian`, `gravity`, `mass_matrix`, `coriolis`, `inverse_dynamics`) and re-exports `DOF`, `fk`, and `jacobian` in `generated_kinematics.rs`.
 
 3. **Generate `arm.rs` (`ArmModel` Implementation):**
    ```sh
-   python codegen/scaffold.py --oem <oem> --arm <arm> \
-       --urdf repos/dexforge-<oem>/rust/src/drivers/<arm>/<arm>.urdf \
+   python <dexforge>/codegen/scaffold.py --repos-dir .. --oem <oem> --arm <arm> \
+       --urdf rust/src/drivers/<arm>/<arm>.urdf \
        --base <base_link> --ee <ee_link> --only arm.rs
    ```
    Emits `src/drivers/<arm>/arm.rs` implementing `dexhal::math::ArmModel<DOF, MAX>` plus the nominal `KinematicChain` constants (`nominal_chain()`):
@@ -150,23 +161,23 @@ The coding agent executes the deterministic generators in order and runs the tes
 
 4. **Generate `ssik` IK Ground-Truth Test Data:**
    ```sh
-   python repos/dexforge-<oem>/rust/src/drivers/<arm>/codegen/generate_test_data.py
+   python rust/src/drivers/<arm>/codegen/generate_test_data.py
    ```
    Produces `test_data.bin` and `test_data.rs` (500 reachable poses verified against Python `ssik`).
 
 5. **Generate Pinocchio Dynamics Ground-Truth Test Data:**
    ```sh
-   python codegen/generate_dynamics_test_data.py \
-       --urdf repos/dexforge-<oem>/rust/src/drivers/<arm>/<arm>.urdf \
+   python -m codegen.generate_dynamics_test_data \
+       --urdf rust/src/drivers/<arm>/<arm>.urdf \
        --base <base_link> --ee <ee_link> \
-       --output-dir repos/dexforge-<oem>/rust/src/drivers/<arm> \
+       --output-dir rust/src/drivers/<arm> \
        --arm <arm> --samples 1000 --seed 0
    ```
    Produces `dynamics_test_data.bin`, `dynamics_test_data.rs`, and `dynamics_parity.rs` (1,000 random states comparing SymPy Lagrangian dynamics against Pinocchio CRBA/RNEA).
 
 6. **Build and Run All Tests:**
    ```sh
-   cargo test --manifest-path repos/dexforge-<oem>/Cargo.toml
+   cargo test
    ```
    The agent diagnoses any compilation errors, FK/IK tolerance mismatches, or Pinocchio dynamics parity failures, updates the generated driver files, and re-runs `cargo test` until the crate builds cleanly and all tests pass.
 

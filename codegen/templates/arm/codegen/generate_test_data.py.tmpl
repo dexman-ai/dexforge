@@ -14,7 +14,7 @@ reference driver ({{reference_driver_dir}}/codegen/generate_test_data.py)
 polishes solutions (shared Gauss-Newton refinement) or splits strict /
 singular cases, mirror that here and in ``ik_solver.rs``.
 
-Usage (from the repository root, with the locked ``ssik`` installed)::
+Usage (from the repository root, after ``pip install -r requirements.txt``)::
 
     python {{script_path}}
 
@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import importlib.util
 import math
-import os
 import sys
 from pathlib import Path
 
@@ -35,22 +34,7 @@ _CODEGEN_DIR = Path(__file__).resolve().parent
 _DRIVER_DIR = _CODEGEN_DIR.parent
 
 
-def _find_repo_root() -> Path:
-    """The dexforge checkout: an ancestor holding codegen/ik_test_data.py, or $DEXFORGE_ROOT."""
-    for p in _DRIVER_DIR.parents:
-        if (p / "codegen" / "ik_test_data.py").is_file():
-            return p
-    env = os.environ.get("DEXFORGE_ROOT")
-    if env and (Path(env) / "codegen" / "ik_test_data.py").is_file():
-        return Path(env)
-    raise SystemExit("cannot locate the dexforge repository; set DEXFORGE_ROOT")
-
-
-_REPO_ROOT = _find_repo_root()
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
-
-from codegen.ik_test_data import IKCase, write_ik_test_data  # noqa: E402
+from codegen.ik_test_data import IKCase, write_ik_test_data
 
 ARM = "{{arm}}"
 DOF = {{dof}}

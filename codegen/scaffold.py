@@ -7,8 +7,9 @@ Given ``--oem``, ``--arm``, the URDF and its base / flange links this:
 * copies the URDF to ``drivers/<arm>/<arm>.urdf`` and builds (or copies) the
   ssik artifact to ``drivers/<arm>/codegen/<arm>_ik.py``;
 * creates the vendor crate skeleton when missing (``Cargo.toml``,
-  ``README.md``, ``rust/Cargo.toml`` linking ``dexhal``, ``rust/src/lib.rs``,
-  ``rust/src/drivers/mod.rs``) and registers the arm in it;
+  ``README.md``, ``requirements.txt``, ``.gitignore``, ``rust/Cargo.toml`` with a
+  git dependency on ``dexhal``, ``rust/src/lib.rs``, ``rust/src/drivers/mod.rs``)
+  and registers the arm in it;
 * writes the arm's ``mod.rs``, ``driver.rs`` stub, ``manifest.yaml`` draft and
   ``codegen/generate_test_data.py`` from ``codegen/templates/`` (only when
   missing, or with ``--force``);
@@ -20,13 +21,19 @@ The coding agent then writes ``ik_solver.rs`` (and ``codegen/generate_code.py``
 when the family needs baked constants), implements ``driver.rs``, completes
 ``manifest.yaml`` and runs the generators listed in the printed next steps.
 
+Run it from a dexforge *source checkout* (it reads ``dexhal``'s contract version
+from it; the pip-installed package does not include ``dexhal``). The checkout
+can be anywhere. The vendor repository is ``<repos-dir>/dexforge-<oem>``, where
+``--repos-dir`` defaults to the folder that contains the checkout. The generated
+crate depends on ``dexhal`` by git tag, so it builds without the checkout.
+
 Usage::
 
-    python codegen/scaffold.py --oem acme --arm acme6 \\
+    python <dexforge>/codegen/scaffold.py --oem acme --arm acme6 \\
         --urdf path/to/acme6.urdf --base base_link --ee tool0
     # regenerate only arm.rs after the URDF / artifact changed
-    python codegen/scaffold.py --oem acme --arm acme6 \\
-        --urdf repos/dexforge-acme/rust/src/drivers/acme6/acme6.urdf \\
+    python <dexforge>/codegen/scaffold.py --repos-dir .. --oem acme --arm acme6 \\
+        --urdf rust/src/drivers/acme6/acme6.urdf \\
         --base base_link --ee tool0 --only arm.rs
 """
 
@@ -60,7 +67,17 @@ from ssik_artifact import (  # noqa: E402
 )
 
 ARM_OUTPUTS = ("arm.rs", "mod.rs", "driver.rs", "manifest.yaml", "generate_test_data.py", "rust/tests/perf.rs")
-VENDOR_OUTPUTS = ("Cargo.toml", "README.md", "rust/Cargo.toml", "rust/src/lib.rs", "rust/src/drivers/mod.rs")
+VENDOR_OUTPUTS = (
+    "Cargo.toml",
+    "README.md",
+    "requirements.txt",
+    ".gitignore",
+    "rust/Cargo.toml",
+    "rust/src/lib.rs",
+    "rust/src/drivers/mod.rs",
+)
+# Where a generated crate fetches dexhal (and dexhal-testkit) from; see ``--dexhal-git``.
+DEXHAL_GIT = "ssh://git@github.com/dexman-ai/dexforge.git"
 
 _PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
 _SECTION = re.compile(r"^[ \t]*\{\{#(\w+)\}\}[ \t]*\n(.*?)^[ \t]*\{\{/\1\}\}[ \t]*\n", re.S | re.M)
@@ -169,9 +186,30 @@ def urdf_has_dynamics(urdf: Path, base_link: str, ee_link: str) -> bool:
     )
 
 
+def dexhal_dir(repo_root: Path) -> Path:
+    """The ``dexhal`` source in the dexforge checkout, or a clear error when running without one."""
+    path = repo_root / "dexhal"
+    if not (path / "src" / "math" / "contract" / "mod.rs").is_file():
+        raise ValueError(
+            f"dexhal source not found at {path}. Run the scaffolder from a dexforge source "
+            "checkout (python <checkout>/codegen/scaffold.py ...); the pip-installed package "
+            "does not include dexhal."
+        )
+    return path
+
+
+def dexhal_version(repo_root: Path) -> str:
+    """The ``dexhal`` crate version, which names the git tag generated crates depend on."""
+    text = (dexhal_dir(repo_root) / "Cargo.toml").read_text(encoding="utf-8")
+    m = re.search(r'^version\s*=\s*"([^"]+)"', text, re.M)
+    if not m:
+        raise ValueError("cannot find the version in dexhal/Cargo.toml")
+    return m.group(1)
+
+
 def contract_version(repo_root: Path) -> str:
     """The dexhal ``CONTRACT_VERSION`` as ``"major.minor"``."""
-    text = (repo_root / "dexhal" / "src" / "math" / "contract" / "mod.rs").read_text(
+    text = (dexhal_dir(repo_root) / "src" / "math" / "contract" / "mod.rs").read_text(
         encoding="utf-8"
     )
     m = re.search(
@@ -326,14 +364,6 @@ def _rel_any(path: Path, start: Path) -> str:
         return Path(path).resolve().as_posix()
 
 
-def _is_below(path: Path, root: Path) -> bool:
-    try:
-        Path(path).resolve().relative_to(Path(root).resolve())
-        return True
-    except ValueError:
-        return False
-
-
 def _write(path: Path, text: str, written: List[Path]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8", newline="\n")
@@ -382,9 +412,18 @@ def scaffold(
     force: bool = False,
     n_cases: int = 500,
     repo_root: Path = _REPO_ROOT,
+    dexhal_git: str = DEXHAL_GIT,
+    dexhal_tag: Optional[str] = None,
 ) -> ScaffoldResult:
-    """Create / update the vendor crate and arm driver files. See the module docs."""
-    repos_dir = repos_dir or repo_root / "repos"
+    """Create / update the vendor crate and arm driver files. See the module docs.
+
+    *repos_dir* is the folder holding ``dexforge-<oem>`` (default: the folder that contains
+    *repo_root*). The crate depends on ``dexhal`` at *dexhal_tag* of *dexhal_git*; the tag
+    defaults to ``v<version of dexhal/Cargo.toml>``.
+    """
+    dexhal_dir(repo_root)  # fail before anything is written
+    dexhal_tag = dexhal_tag or f"v{dexhal_version(repo_root)}"
+    repos_dir = Path(repos_dir or repo_root.parent).resolve()
     layout = make_layout(repos_dir, oem, arm)
     wanted = set(only) if only else set(ARM_OUTPUTS) | set(VENDOR_OUTPUTS)
     unknown = wanted - set(ARM_OUTPUTS) - set(VENDOR_OUTPUTS)
@@ -416,7 +455,6 @@ def scaffold(
     limits = urdf_limits(layout.urdf, info.joint_names)
 
     name = struct_name(arm)
-    dexhal_dir = repo_root / "dexhal"
     values: Dict[str, object] = {
         "oem": oem,
         "oem_ident": oem.replace("-", "_"),
@@ -428,9 +466,8 @@ def scaffold(
         "max_solutions": info.max_solutions,
         "family_title": info.family_title,
         "reference_driver_dir": info.reference_driver_dir,
-        "dexhal_path": _rel_any(dexhal_dir, layout.crate_dir)
-        if _is_below(layout.crate_dir, repo_root)
-        else dexhal_dir.resolve().as_posix(),
+        "dexhal_git": dexhal_git,
+        "dexhal_tag": dexhal_tag,
         "contract_version": contract_version(repo_root),
         "has_dynamics": "true" if has_dynamics else "false",
         "manifest_include": _rel_any(layout.manifest, layout.driver_dir),
@@ -445,9 +482,8 @@ def scaffold(
         else "",
         "dynamics_parity": "\n#[cfg(test)]\nmod dynamics_parity;\n" if has_dynamics else "",
         "n_cases": n_cases,
-        "script_path": _rel(layout.codegen_dir / "generate_test_data.py", repo_root),
+        "script_path": _rel(layout.codegen_dir / "generate_test_data.py", layout.vendor_dir),
         "crate_ident": f"dexforge_{oem.replace('-', '_')}_core",
-        "perf_harness": _rel_any(dexhal_dir / "perf" / "arm_timing.rs", layout.crate_dir / "tests"),
     }
 
     def emit(key: str, path: Path, text_fn, always: bool = False) -> None:
@@ -461,6 +497,12 @@ def scaffold(
     # Vendor crate skeleton (created once).
     emit("Cargo.toml", layout.vendor_dir / "Cargo.toml", lambda: render_template("vendor/Cargo.toml.tmpl", values))
     emit("README.md", layout.vendor_dir / "README.md", lambda: render_template("vendor/README.md.tmpl", values))
+    emit(
+        "requirements.txt",
+        layout.vendor_dir / "requirements.txt",
+        lambda: render_template("vendor/requirements.txt.tmpl", values),
+    )
+    emit(".gitignore", layout.vendor_dir / ".gitignore", lambda: render_template("vendor/gitignore.tmpl", values))
     emit("rust/Cargo.toml", layout.crate_dir / "Cargo.toml", lambda: render_template("vendor/rust/Cargo.toml.tmpl", values))
     emit("rust/src/lib.rs", layout.crate_dir / "src" / "lib.rs", lambda: render_template("vendor/rust/src/lib.rs.tmpl", values))
     emit(
@@ -498,9 +540,11 @@ def scaffold(
 # ---------------------------------------------------------------------------
 
 
-def _next_steps(res: ScaffoldResult, repo_root: Path) -> str:
+def _next_steps(res: ScaffoldResult) -> str:
+    """Numbered follow-up commands, run from the vendor repository root."""
     lay, info = res.layout, res.info
-    d = _rel(lay.driver_dir, repo_root)
+    root = lay.vendor_dir
+    d = _rel(lay.driver_dir, root)
     ref = info.reference_driver_dir
     if info.dof == 6:
         one_api = "`raw_candidates(target, policy) -> ([[f64; 6]; CANDIDATES], usize)` (unfiltered algebraic candidates)"
@@ -524,7 +568,7 @@ def _next_steps(res: ScaffoldResult, repo_root: Path) -> str:
     if info.note:
         steps.append(f"Note: {info.note}")
     dyn = (
-        f"python codegen/generate_dynamics.py --artifact {d}/codegen/{lay.arm}_ik.py "
+        f"python -m codegen.generate_dynamics --artifact {d}/codegen/{lay.arm}_ik.py "
         f"--urdf {d}/{lay.arm}.urdf --base {info.base_link} --ee {info.ee_link} "
         f"--arm {lay.arm} --output {d}/generated_dynamics.rs"
     )
@@ -532,20 +576,20 @@ def _next_steps(res: ScaffoldResult, repo_root: Path) -> str:
     steps.append(f"python {d}/codegen/generate_test_data.py")
     if res.has_dynamics:
         steps.append(
-            f"python codegen/generate_dynamics_test_data.py --urdf {d}/{lay.arm}.urdf "
+            f"python -m codegen.generate_dynamics_test_data --urdf {d}/{lay.arm}.urdf "
             f"--base {info.base_link} --ee {info.ee_link} --output-dir {d} --arm {lay.arm} "
             "--samples 1000 --seed 0"
         )
     steps.append(
-        f"Complete the TODOs in {_rel(lay.manifest, repo_root)} and {d}/driver.rs from the OEM documentation."
+        f"Complete the TODOs in {_rel(lay.manifest, root)} and {d}/driver.rs from the OEM documentation."
     )
-    steps.append(f"cargo test --manifest-path {_rel(lay.vendor_dir, repo_root)}/Cargo.toml")
+    steps.append("cargo test")
     return "\n".join(f"  {i}. {s}" for i, s in enumerate(steps, 1))
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--oem", required=True, help="Vendor name; the crate is repos/dexforge-<oem>.")
+    parser.add_argument("--oem", required=True, help="Vendor name; the repository is <repos-dir>/dexforge-<oem>.")
     parser.add_argument("--arm", required=True, help="Arm module name (snake_case), e.g. ur5.")
     parser.add_argument("--urdf", type=Path, required=True)
     parser.add_argument("--base", required=True, help="URDF base link.")
@@ -556,7 +600,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         default=None,
         help="Existing <arm>_ik.py to copy instead of running `ssik build`.",
     )
-    parser.add_argument("--repos-dir", type=Path, default=None, help="Default: <repo>/repos.")
+    parser.add_argument(
+        "--repos-dir",
+        type=Path,
+        default=None,
+        help="Folder holding dexforge-<oem> (default: the folder that contains this dexforge checkout).",
+    )
+    parser.add_argument(
+        "--dexhal-git",
+        default=DEXHAL_GIT,
+        help=f"Git URL the generated crate fetches dexhal from (default: {DEXHAL_GIT}).",
+    )
+    parser.add_argument(
+        "--dexhal-tag",
+        default=None,
+        help="Tag of --dexhal-git to depend on (default: v<version in dexhal/Cargo.toml>).",
+    )
     parser.add_argument(
         "--only",
         nargs="+",
@@ -588,17 +647,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             only=args.only,
             force=args.force,
             n_cases=args.n_cases,
+            dexhal_git=args.dexhal_git,
+            dexhal_tag=args.dexhal_tag,
         )
     except (ImportError, RuntimeError, ValueError, KeyError, FileNotFoundError) as exc:
         print(f"[scaffold] ERROR: {exc}", file=sys.stderr)
         return 1
 
+    shown = res.layout.vendor_dir.parent
     for p in dict.fromkeys(res.written):
-        print(f"[scaffold] wrote   {_rel(p, _REPO_ROOT)}")
+        print(f"[scaffold] wrote   {_rel(p, shown)}")
     for p in res.skipped:
-        print(f"[scaffold] kept    {_rel(p, _REPO_ROOT)} (exists; --force to overwrite)")
+        print(f"[scaffold] kept    {_rel(p, shown)} (exists; --force to overwrite)")
     print(f"[scaffold] HAS_DYNAMICS = {str(res.has_dynamics).lower()}")
-    print("[scaffold] next steps:\n" + _next_steps(res, _REPO_ROOT))
+    print(f"[scaffold] next steps (from {res.layout.vendor_dir}):\n" + _next_steps(res))
     return 0
 
 

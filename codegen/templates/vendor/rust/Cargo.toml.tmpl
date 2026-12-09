@@ -16,10 +16,13 @@ default = ["std"]
 std = []
 
 [dependencies]
-dexhal = { path = "{{dexhal_path}}" }
+dexhal = { git = "{{dexhal_git}}", tag = "{{dexhal_tag}}" }
 libm = "0.2"
 
 [dependencies.nalgebra]
 version = "0.33"
 default-features = false
 features = ["libm"]
+
+[dev-dependencies]
+dexhal-testkit = { git = "{{dexhal_git}}", tag = "{{dexhal_tag}}" }
