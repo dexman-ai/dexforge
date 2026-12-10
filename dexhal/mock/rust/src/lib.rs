@@ -13,6 +13,9 @@
 //! width are echoed in every mode. Fields the command leaves unset read as
 //! NaN.
 //!
+//! With a [`HostClock`] ([`MockDriver::with_clock`], always set by the
+//! plugin), `host_timestamp` is the clock's value at `read_state`.
+//!
 //! The vendor command `"echo"` copies its payload into the response.
 //!
 //! A learned torque observer (FACTR 2) can be installed with
@@ -28,7 +31,7 @@ use std::collections::VecDeque;
 
 use dexhal::math::{
     pose_to_xyz_quat, ActiveMode, Arm, ArmDriver, ArmError, ArmManifest, ArmMath, ArmModel,
-    CoreCommand, CoreState, ManifestError, MAX_DOF,
+    CoreCommand, CoreState, HostClock, ManifestError, MAX_DOF,
 };
 
 mod model;
@@ -46,6 +49,7 @@ pub struct MockDriver<A, const DOF: usize, const MAX: usize> {
     arm: Arm<A, DOF, MAX>,
     queue: VecDeque<CoreCommand>,
     held_q: [f64; MAX_DOF],
+    clock: Option<HostClock>,
 }
 
 impl MockDriver<MockArm, 6, 1> {
@@ -68,7 +72,14 @@ impl<A: ArmModel<DOF, MAX>, const DOF: usize, const MAX: usize> MockDriver<A, DO
             arm: Arm::new(),
             queue,
             held_q: [0.0; MAX_DOF],
+            clock: None,
         })
+    }
+
+    /// Stamp `host_timestamp` with `clock`.
+    pub fn with_clock(mut self, clock: HostClock) -> Self {
+        self.clock = Some(clock);
+        self
     }
 
     /// Install a learned torque observer (`.dexnext` bytes; see
@@ -132,6 +143,9 @@ impl<A: ArmModel<DOF, MAX>, const DOF: usize, const MAX: usize> ArmDriver
         state.io_digital_in = cmd.io_digital_out_state;
         state.io_analog_in = cmd.io_analog_out;
         state.gripper_width = cmd.gripper_target_width;
+        if let Some(clock) = self.clock {
+            state.host_timestamp = clock();
+        }
 
         state.write_to(state_buffer)?;
         state_buffer[CoreState::LEN..len].fill(f64::NAN);

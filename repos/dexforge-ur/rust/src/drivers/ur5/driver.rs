@@ -1,82 +1,88 @@
-//! `ArmDriver` (hardware I/O) of the Ur5.
-//!
-//! Scaffolded by `codegen/scaffold.py`; the coding agent replaces every
-//! `TODO(agent)` with the OEM hardware API / protocol implementation (see
-//! `dexhal/mock/rust` for a complete reference driver). Gate any OS or
-//! vendor-SDK I/O behind the crate's `std` feature.
+//! Variants of the Ur5: the shared [`crate::ur::UrDriver`] with this model's
+//! kinematics and a variant manifest. There is no model-specific driver code.
 
-use dexhal::math::{Arm, ArmDriver, ArmError, ArmManifest, ArmMath, ManifestError};
+use super::arm::{Ur5, MAX_SOLUTIONS};
+#[cfg(feature = "std")]
+use crate::ur::UrDriver;
+use crate::ur::UrVariant;
 
-use super::arm::{Ur5, DOF, MAX_SOLUTIONS};
+/// UR5e without a gripper.
+pub struct Ur5Variant;
 
-/// Driver manifest, validated by [`ArmManifest::from_text`].
-pub const MANIFEST: &str = include_str!("../../../manifest.yaml");
-
-/// Ur5 hardware driver.
-pub struct Ur5Driver {
-    manifest: ArmManifest,
-    arm: Arm<Ur5, DOF, MAX_SOLUTIONS>,
+impl UrVariant<MAX_SOLUTIONS> for Ur5Variant {
+    type Arm = Ur5;
+    const MANIFEST: &'static str = include_str!("../../../manifest.yaml");
 }
 
-impl Ur5Driver {
-    /// Build the driver from [`MANIFEST`].
-    pub fn new() -> Result<Self, ManifestError> {
-        Ok(Self {
-            manifest: ArmManifest::from_text::<Ur5, DOF, MAX_SOLUTIONS>(MANIFEST)?,
-            arm: Arm::new(),
-        })
-    }
+/// UR5e with a Robotiq 2F-85 gripper.
+pub struct Ur5RobotiqVariant;
+
+impl UrVariant<MAX_SOLUTIONS> for Ur5RobotiqVariant {
+    type Arm = Ur5;
+    const MANIFEST: &'static str = include_str!("../../../manifest_ur5_robotiq.yaml");
 }
 
-impl ArmDriver for Ur5Driver {
-    fn manifest(&self) -> &ArmManifest {
-        &self.manifest
-    }
+/// Manifest of the default variant.
+pub const MANIFEST: &str = <Ur5Variant as UrVariant<MAX_SOLUTIONS>>::MANIFEST;
 
-    fn connect(&mut self) -> Result<(), ArmError> {
-        // TODO(agent): open the OEM connection / session.
-        Err(ArmError::NotSupported)
-    }
+/// UR5e without a gripper.
+#[cfg(feature = "std")]
+pub type Ur5Driver = UrDriver<Ur5Variant, MAX_SOLUTIONS>;
 
-    fn disconnect(&mut self) -> Result<(), ArmError> {
-        // TODO(agent): close the OEM connection / session.
-        Err(ArmError::NotSupported)
-    }
-
-    fn read_state(&mut self, state_buffer: &mut [f64]) -> Result<(), ArmError> {
-        if state_buffer.len() < self.manifest.state_len() {
-            return Err(ArmError::BufferTooSmall);
-        }
-        // TODO(agent): fill a `CoreState` from the OEM state and `write_to` the buffer.
-        Err(ArmError::NotSupported)
-    }
-
-    fn write_command(&mut self, cmd_buffer: &[f64]) -> Result<(), ArmError> {
-        if cmd_buffer.len() < self.manifest.command_len() {
-            return Err(ArmError::BufferTooSmall);
-        }
-        // TODO(agent): decode with `CoreCommand::read_from` and send to the OEM controller.
-        Err(ArmError::NotSupported)
-    }
-
-    fn arm(&self) -> &dyn ArmMath {
-        &self.arm
-    }
-
-    fn arm_mut(&mut self) -> &mut dyn ArmMath {
-        &mut self.arm
-    }
-}
+/// UR5e with a Robotiq 2F-85 gripper.
+#[cfg(feature = "std")]
+pub type Ur5RobotiqDriver = UrDriver<Ur5RobotiqVariant, MAX_SOLUTIONS>;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ur::parse_variant_manifest;
     use dexhal::math::ArmModel;
 
     #[test]
-    fn manifest_is_valid_for_the_model() {
-        let driver = Ur5Driver::new().expect("manifest.yaml parses");
-        assert_eq!(driver.manifest().name, <Ur5 as ArmModel<DOF, MAX_SOLUTIONS>>::NAME);
-        assert_eq!(driver.arm().dof(), DOF);
+    fn ur5variant_manifest_is_valid_for_the_model() {
+        let (m, _) =
+            parse_variant_manifest::<Ur5Variant, MAX_SOLUTIONS>().expect("manifest parses");
+        assert_eq!(m.name, <Ur5 as ArmModel<6, MAX_SOLUTIONS>>::NAME);
+    }
+
+    #[test]
+    fn ur5robotiqvariant_manifest_is_valid_for_the_model() {
+        let (m, _) =
+            parse_variant_manifest::<Ur5RobotiqVariant, MAX_SOLUTIONS>().expect("manifest parses");
+        assert_eq!(m.name, <Ur5 as ArmModel<6, MAX_SOLUTIONS>>::NAME);
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn kernel_rate_selects_waypoint_mode() {
+        use crate::ur::{InitError, UrOptions};
+        use dexhal::math::{ActiveMode, ArmDriver};
+
+        let dense = Ur5Driver::new(UrOptions::default(), dexhal_plugin::perf_counter).unwrap();
+        assert!(!dense.waypoint_mode());
+        assert_eq!(dense.manifest().control_freq_hz, 500);
+        assert!(dense
+            .manifest()
+            .supports_mode(ActiveMode::CartesianAdmittance));
+
+        let o = UrOptions::parse(b"control_freq_hz=100").unwrap();
+        let sparse = Ur5Driver::new(o, dexhal_plugin::perf_counter).unwrap();
+        assert!(sparse.waypoint_mode());
+        assert_eq!(sparse.manifest().control_freq_hz, 100);
+
+        for hz in [0, 501] {
+            let o = UrOptions {
+                control_freq_hz: Some(hz),
+                ..UrOptions::default()
+            };
+            assert!(
+                matches!(
+                    Ur5Driver::new(o, dexhal_plugin::perf_counter),
+                    Err(InitError::Options(_))
+                ),
+                "{hz} Hz"
+            );
+        }
     }
 }

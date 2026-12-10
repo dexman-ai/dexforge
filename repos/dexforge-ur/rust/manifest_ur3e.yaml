@@ -1,42 +1,78 @@
-# Manifest of the Ur3e (`Ur3e`, vendor "ur").
+# Manifest of the UR3e (`Ur3e`, vendor "ur").
 #
-# Loaded by `Ur3eDriver::new()` through
-# `ArmManifest::from_text::<Ur3e, 6, 16>`; see
-# dexhal/examples/manifest.yaml for every key. Scaffolded by
-# codegen/scaffold.py: `limits.velocity` / `limits.effort` come from the URDF
-# <limit> tags. Every `TODO` must be replaced from the OEM data sheet / protocol
-# specification (the manifest does not parse until they are).
+# Loaded by `Ur3eDriver` through `UrDriver::parse_manifest`: the dexhal
+# part goes to `ArmManifest::from_text::<Ur3e, 6, 16>`, the trailing `ur:`
+# section to `src/ur/vendor.rs`. See dexhal/examples/manifest.yaml for the
+# dexhal keys.
 
 driver: ur3e               # must equal Ur3e::NAME
 version: "0.4"
-control_freq_hz: 500          # rate at which the controller expects commands
-control_modes: [joint_pos, joint_vel, cartesian_pose]
+control_freq_hz: 500          # kernel rate; below ur.controller_freq_hz selects waypoint mode (D1)
+control_modes: [joint_pos, joint_vel, cartesian_pose, cartesian_twist, cartesian_wrench]
 realtime: true
 
 latency:
   state_staleness_cycles: 1
   command_dispatch_cycles: 2
+  hardware_watchdog_ms: 500   # urcontrol.script stops on a stale cmd_timestamp
 
 limits:
   velocity: [3.141592653589793, 3.141592653589793, 3.141592653589793, 6.283185307179586, 6.283185307179586, 6.283185307179586]   # rad/s  (URDF <limit velocity>)
   acceleration: [15.0, 15.0, 15.0, 15.0, 15.0, 15.0]   # rad/s^2  (placeholder, as for ur5: UR publishes no acceleration limits)
   effort: [54.0, 54.0, 28.0, 9.0, 9.0, 9.0]   # N*m  (URDF <limit effort>)
+  cartesian_velocity: [1.0, 3.0]        # m/s, rad/s  (default backstop clamp, block 4)
+  cartesian_acceleration: [5.0, 15.0]   # m/s^2, rad/s^2
 
-has_static_inertials: true
+has_static_inertials: false   # URDF inertials are not suitable for host impedance on UR
+has_residual_inertials: true
 
 sensing:
-  torque: true
-  wrench: false
+  torque: false               # actual_current is reported in aux joint_current
+  wrench: true                # actual_TCP_force: TCP origin, base axes
   gripper: false
+  wrench_frame: base
+  wrench_is_gravity_compensated: true
 
 native:
   cartesian_impedance: false
-  cartesian_admittance: true
+  cartesian_admittance: true  # script M-D-K in task_frame (cmd 50, D2)
   joint_impedance: false
-  contact_detection: false
-  reflexes: false
+  contact_detection: true
+  reflexes: true
   payload: true
   tcp_offset: true
   gravity_compensation: false
-  realtime_mode_switch: false
+  realtime_mode_switch: true
   nullspace_posture: false
+
+# host_timestamp, cmd_timestamp_echo, gripper_cmd_timestamp_echo,
+# speed_scaling, override_code and wrench_valid are CoreState fields.
+aux:
+  - name: diag_override       # applied cmd type, override steps
+    count: 2
+  - name: diag_link           # stale cycles, skipped RTDE samples, cycle overruns
+    count: 3
+  - name: diag_executed_cmd
+    count: 6
+  - name: diag_filtered_wrench
+    count: 6
+  - name: diag_contact        # contact duration, reflex latch duration (s)
+    count: 2
+  - name: joint_temp
+    count: 6
+  - name: joint_current
+    count: 6
+  - name: diag_config         # contract version, ack seq, result, flags echo
+    count: 4
+
+# Vendor section (src/ur/vendor.rs); must stay the last top-level key.
+ur:
+  controller_freq_hz: 500     # script cycle (e-Series 2 ms)
+  gripper: none
+  native_filter_tau: 0.02     # s, EMA of the script's wrench filter
+  contact_force: 3.0          # N, contact deadband
+  contact_torque: 0.5         # N*m
+  safety_force: 50.0          # N, latches reflex code 2
+  safety_torque: 50.0         # N*m
+  standstill_eps: 0.001       # rad/s
+  disconnect_power_off: false

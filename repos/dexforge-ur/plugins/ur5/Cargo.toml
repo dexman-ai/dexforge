@@ -1,0 +1,29 @@
+[package]
+name = "dexforge-ur-ur5-plugin"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "dexhal plugin: UR5e (shared UR driver)"
+license = "BSD-3-Clause"
+publish = false
+
+[lib]
+name = "dexforge_ur_ur5"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+dexforge-ur-core = { path = "../../rust", features = ["plugin"] }
+dexhal-plugin = { path = "../../../../dexhal/plugin" }
+
+[features]
+# Builds the tests that need a controller (URSim): `cargo ursim`.
+ursim = []
+
+[dev-dependencies]
+dexhal = { path = "../../../../dexhal" }
+
+[[test]]
+name = "ursim"
+path = "tests/ursim.rs"
+required-features = ["ursim"]

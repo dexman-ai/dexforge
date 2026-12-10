@@ -11,7 +11,9 @@ pub mod generated_kinematics;
 pub mod ik_solver;
 
 pub use arm::{Ur3e, DOF, MAX_SOLUTIONS};
-pub use driver::{Ur3eDriver, MANIFEST};
+#[cfg(feature = "std")]
+pub use driver::Ur3eDriver;
+pub use driver::{Ur3eVariant, MANIFEST};
 
 #[cfg(test)]
 mod dynamics_parity;

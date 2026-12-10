@@ -216,7 +216,7 @@ excited every joint (`4·DOF + 6` for pose samples). See the module docs.
 | :-- | :-- |
 | Version & modes | `MAX_DOF` (8), `ContractVersion`, `CONTRACT_VERSION` (0.4.0), `ActiveMode` |
 | Static capabilities, read once at boot | `ArmManifest` (from `manifest.yaml`) |
-| Driver → kernel buffer, every cycle | `CoreState` (56 × f64) + aux tail, `CoreStateView` / `CoreStateViewMut` |
+| Driver → kernel buffer, every cycle | `CoreState` (62 × f64) + aux tail, `CoreStateView` / `CoreStateViewMut` |
 | Kernel → driver buffer, every cycle | `CoreCommand` (109 × f64, no tail), `CoreCommandView` / `CoreCommandViewMut` |
 | Host-side model & dynamics | `ArmMath` (`Send`), `DynamicsState`, `CalibrationData` (95 × f64) |
 | Driver trait | `ArmDriver` (`Send`) |
@@ -296,14 +296,17 @@ the log carries the driver's own `inverse_dynamics` as `tau_model`):
 
 ### Buffers
 
-`CoreState` (56 × `f64`) and `CoreCommand` (109 × `f64`) are `#[repr(C)]`
+`CoreState` (62 × `f64`) and `CoreCommand` (109 × `f64`) are `#[repr(C)]`
 all-`f64` structs whose layout is the wire layout. Cartesian wire fields
 (`tcp_pose`, `tcp_twist`, `wrench`, `target_pose`, `target_twist`,
 `target_wrench`) are at the TCP origin in base axes; `CoreCommand::task_frame`
 carries the compliance task frame for delegated native compliance, and
 `CoreState` carries `timestamp` (or monotonic sample counter for dynamic
-$k$-deep latency alignment), `robot_mode`, `fault_code`, and
-`native_reflex_fired`. The data plane works in place through views:
+$k$-deep latency alignment, on the hardware clock), `robot_mode`, `fault_code`,
+`native_reflex_fired`, `host_timestamp` (host-clock receive time, see
+`HostClock`), `cmd_timestamp_echo` / `gripper_cmd_timestamp_echo`,
+`speed_scaling`, `override_code` (`wire::override_code`) and `wrench_valid`.
+The data plane works in place through views:
 
 ```rust
 fn read_state(&mut self, buffer: &mut [f64]) -> Result<(), ArmError> {
@@ -420,7 +423,7 @@ supplies `fk`, `jacobian`, `solve`, and SymPy `gravity` / `mass_matrix` /
      actuators in `connect()`.
    - Disable the actuators and close the bus in `disconnect()`.
 3. **`read_state(&mut self, state_buffer: &mut [f64])`**:
-   - Call `state.clear()` (sets all 56 slots of `CoreState` to `NAN`).
+   - Call `state.clear()` (sets all 62 slots of `CoreState` to `NAN`).
    - Copy joint encoder angles into `state.q()[..DOF]` and joint velocities
      into `state.qd()[..DOF]`.
    - If motor phase currents $i$ are available, write link-side effort
@@ -534,9 +537,9 @@ works without any extra setup. Test it with `cargo test -p dexforge-mock-core`.
 
 `plugin/` (`dexhal-plugin`) is a stable C ABI around `ArmDriver` and `ArmMath`,
 so a host can load a driver it was not compiled with. A driver crate builds as
-a `cdylib`, implements `PluginDriver` (`create(config)` + `create_math()`) and calls
+a `cdylib`, implements `PluginDriver` (`create(config, clock)` + `create_math()`) and calls
 `export_plugin!(MyDriver<…>)`, which exports `dexhal_plugin_entry`. The host
-loads it with `Plugin::load(path)` (ABI version 3 and contract major / minor are checked),
+loads it with `Plugin::load(path)` (ABI version 5 and contract major / minor are checked),
 then calls `create_driver(config)` and `create_math()` to get a
 `LoadedDriver: ArmDriver` and a `LoadedMath: ArmMath`. The mock driver is the
 reference export (`mock/rust/src/plugin.rs`); its tests in
@@ -544,4 +547,13 @@ reference export (`mock/rust/src/plugin.rs`); its tests in
 `dexforge_mock_core` dynamically (`cargo build --release -p dexforge-mock-core`
 first).
 
-Open work is tracked in [`workitems.md`](workitems.md).
+The host clock crosses the boundary as a `HostClock` (`extern "C" fn() -> f64`)
+passed to `driver_create`: `no_std` drivers stamp `host_timestamp` and any other
+host-side time with it. `create_driver` passes `dexhal_plugin::perf_counter`
+(seconds on the `time.perf_counter` timebase: QueryPerformanceCounter /
+`CLOCK_MONOTONIC`), so drivers, the kernel and Python share one clock;
+`create_driver_with_clock` substitutes another.
+
+Open work is tracked in [`workitems.md`](workitems.md). Host configuration for
+low-latency arm I/O (Windows and Linux) is in
+[`machine_setup.md`](machine_setup.md).

@@ -13,7 +13,9 @@
 //!
 //! ```ignore
 //! impl dexhal_plugin::PluginDriver for MyDriver {
-//!     fn create(config: &[u8]) -> Result<Self, ArmError> { MyDriver::new(config) }
+//!     fn create(config: &[u8], clock: HostClock) -> Result<Self, ArmError> {
+//!         MyDriver::new(config, clock)
+//!     }
 //!     fn create_math() -> Box<dyn ArmMath> { Box::new(Arm::<MyArm, 6, 8>::new()) }
 //! }
 //! dexhal_plugin::export_plugin!(MyDriver);
@@ -45,20 +47,22 @@
 use core::ffi::c_void;
 
 use dexhal::math::{
-    ArmError, ArmManifest, AuxField, AuxSchema, CalibrationData, ComplianceLimits,
-    ContractVersion, DynamicsSource, DynamicsState, IkKind, ModelCapabilities, ModelError,
-    WrenchFrame, MAX_AUX_FIELDS, MAX_DOF,
+    ArmError, ArmManifest, AuxField, AuxSchema, CalibrationData, ComplianceLimits, ContractVersion,
+    DynamicsSource, DynamicsState, HostClock, IkKind, ModelCapabilities, ModelError, WrenchFrame,
+    MAX_AUX_FIELDS, MAX_DOF,
 };
 
+mod clock;
 mod export;
 mod host;
 
+pub use clock::{perf_counter, CLOCK_SYMBOL};
 pub use export::{vtable, PluginDriver};
 pub use host::{LoadedDriver, LoadedMath, Plugin, PluginError};
 
 /// Version of [`PluginVTable`] and the types it passes. Bumped on any change
-/// to their layout.
-pub const ABI_VERSION: u32 = 4;
+/// to their layout. v5: `driver_create` takes the host's [`HostClock`].
+pub const ABI_VERSION: u32 = 5;
 
 /// Name of the entry point a driver library exports (an [`EntryFn`]).
 pub const ENTRY_SYMBOL: &str = "dexhal_plugin_entry";
@@ -565,8 +569,14 @@ pub struct PluginVTable {
     pub contract_patch: u32,
 
     // --- driver lifecycle --------------------------------------------------
-    pub driver_create:
-        unsafe extern "C" fn(config: *const u8, len: usize, out: *mut *mut c_void) -> FfiResult,
+    /// Create a driver from its config blob; `clock` is the host's
+    /// [`HostClock`], which the driver uses for every host-side timestamp.
+    pub driver_create: unsafe extern "C" fn(
+        config: *const u8,
+        len: usize,
+        clock: HostClock,
+        out: *mut *mut c_void,
+    ) -> FfiResult,
     pub driver_destroy: unsafe extern "C" fn(driver: *mut c_void),
     pub driver_manifest: unsafe extern "C" fn(driver: *const c_void, out: *mut ManifestDesc) -> bool,
     pub connect: unsafe extern "C" fn(driver: *mut c_void) -> FfiResult,

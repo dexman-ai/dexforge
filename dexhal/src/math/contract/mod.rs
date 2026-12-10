@@ -35,6 +35,16 @@ use crate::math::tolerances::TolerancePolicy;
 /// Maximum degrees of freedom carried by the padded contract types.
 pub const MAX_DOF: usize = 8;
 
+/// The host clock: monotonic seconds on the timebase of Python's
+/// `time.perf_counter()` (`QueryPerformanceCounter` on Windows,
+/// `CLOCK_MONOTONIC` on Linux). The host passes it to a driver at creation
+/// (`dexhal_plugin::perf_counter` is the standard implementation), so that
+/// [`CoreState::host_timestamp`], [`CoreState::cmd_timestamp_echo`] and the
+/// kernel's own stamps share one timebase across the plugin boundary. It is a
+/// plain `extern "C"` function pointer: calling it needs no `unsafe`, it is
+/// `Copy + Send + Sync`, and it must be cheap and never block or panic.
+pub type HostClock = extern "C" fn() -> f64;
+
 /// Semantic version of the driver contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContractVersion {

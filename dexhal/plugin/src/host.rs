@@ -5,8 +5,8 @@ use core::fmt;
 use std::path::Path;
 
 use dexhal::math::{
-    Applied, ArmDriver, ArmError, ArmManifest, ArmMath, CalibrationData, DynamicsState, IkKind,
-    ModelError, PoseResidual, WrenchFrame, CONTRACT_VERSION, MAX_DOF,
+    Applied, ArmDriver, ArmError, ArmManifest, ArmMath, CalibrationData, DynamicsState, HostClock,
+    IkKind, ModelError, PoseResidual, WrenchFrame, CONTRACT_VERSION, MAX_DOF,
 };
 
 use crate::{
@@ -111,12 +111,25 @@ impl Plugin {
         self.vtable
     }
 
-    /// Create a driver from its configuration blob.
+    /// Create a driver from its configuration blob, on the standard
+    /// [`perf_counter`](crate::perf_counter) clock.
     pub fn create_driver(&self, config: &[u8]) -> Result<LoadedDriver, ArmError> {
+        self.create_driver_with_clock(config, crate::perf_counter)
+    }
+
+    /// Create a driver that stamps host-side times with `clock` (e.g. a fake
+    /// clock in tests).
+    pub fn create_driver_with_clock(
+        &self,
+        config: &[u8],
+        clock: HostClock,
+    ) -> Result<LoadedDriver, ArmError> {
         let vt = self.vtable;
         let mut handle = core::ptr::null_mut();
         // SAFETY: valid config slice and out pointer.
-        unsafe { (vt.driver_create)(config.as_ptr(), config.len(), &mut handle).into_result() }?;
+        unsafe {
+            (vt.driver_create)(config.as_ptr(), config.len(), clock, &mut handle).into_result()
+        }?;
         if handle.is_null() {
             return Err(ArmError::Fault("driver plugin returned a null driver"));
         }

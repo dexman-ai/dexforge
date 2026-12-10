@@ -4,8 +4,8 @@ use core::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use dexhal::math::{
-    Applied, ArmDriver, ArmError, ArmMath, CalibrationData, DynamicsState, CONTRACT_VERSION,
-    MAX_DOF,
+    Applied, ArmDriver, ArmError, ArmMath, CalibrationData, DynamicsState, HostClock,
+    CONTRACT_VERSION, MAX_DOF,
 };
 
 use crate::{
@@ -16,8 +16,9 @@ use crate::{
 /// A driver that can be exported with [`export_plugin!`](crate::export_plugin).
 pub trait PluginDriver: ArmDriver + Sized + 'static {
     /// Build the driver from an opaque, driver-defined configuration blob
-    /// (e.g. UTF-8 text with the controller address).
-    fn create(config: &[u8]) -> Result<Self, ArmError>;
+    /// (e.g. UTF-8 text with the controller address). `clock` is the host's
+    /// [`HostClock`]; the driver stamps every host-side time with it.
+    fn create(config: &[u8], clock: HostClock) -> Result<Self, ArmError>;
 
     /// An independent host-side model of the same arm, for a thread other
     /// than the one driving the hardware.
@@ -105,12 +106,13 @@ fn applied_code(side: Applied) -> u8 {
 unsafe extern "C" fn driver_create<T: PluginDriver>(
     config: *const u8,
     len: usize,
+    clock: HostClock,
     out: *mut *mut c_void,
 ) -> FfiResult {
     guard(|| {
         // SAFETY: the host passes a valid config slice and out pointer.
         let config = unsafe { slice(config, len) };
-        let boxed = Box::new(T::create(config)?);
+        let boxed = Box::new(T::create(config, clock)?);
         unsafe { out.write(Box::into_raw(boxed).cast()) };
         Ok(())
     })

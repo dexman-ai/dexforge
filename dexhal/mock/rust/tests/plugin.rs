@@ -15,6 +15,10 @@ fn plugin() -> Plugin {
     unsafe { Plugin::from_entry(dexhal_plugin_entry) }.expect("ABI and contract should match")
 }
 
+extern "C" fn fake_clock() -> f64 {
+    1234.5
+}
+
 fn command(q: [f64; 6]) -> CoreCommand {
     let mut cmd = CoreCommand::IDLE;
     cmd.control_mode = ActiveMode::JointPos.code();
@@ -56,6 +60,19 @@ fn manifest_crosses_the_boundary_unchanged() {
 }
 
 #[test]
+fn host_clock_is_passed_to_the_driver() {
+    let mut d = plugin().create_driver_with_clock(b"", fake_clock).unwrap();
+    let state = CoreState::read_from(&read(&mut d)).unwrap();
+    assert_eq!(state.host_timestamp, 1234.5);
+
+    let mut d = plugin().create_driver(b"").unwrap();
+    let before = dexhal_plugin::perf_counter();
+    let state = CoreState::read_from(&read(&mut d)).unwrap();
+    let after = dexhal_plugin::perf_counter();
+    assert!((before..=after).contains(&state.host_timestamp));
+}
+
+#[test]
 fn configuration_is_passed_to_the_driver() {
     assert_eq!(
         plugin().create_driver(b"unexpected").err(),
@@ -65,8 +82,8 @@ fn configuration_is_passed_to_the_driver() {
 
 #[test]
 fn data_plane_matches_the_direct_driver() {
-    let mut loaded = plugin().create_driver(b"").unwrap();
-    let mut direct = MockDriver::default_arm().unwrap();
+    let mut loaded = plugin().create_driver_with_clock(b"", fake_clock).unwrap();
+    let mut direct = MockDriver::default_arm().unwrap().with_clock(fake_clock);
     loaded.connect().unwrap();
     direct.connect().unwrap();
     for k in 0..8 {

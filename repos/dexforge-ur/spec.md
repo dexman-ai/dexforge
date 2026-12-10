@@ -90,12 +90,16 @@ Crate layout in `dexforge-ur`:
   - **Differences in the script.** The script takes timestamp differences as `d = a − b; if d < 0: d = d + 2³¹`. Both values are in [0, 2³¹), so the subtraction can't overflow.
   - **Why µs rather than ms.** ms would also tell ticks apart, but µs gives waypoint interpolation sub-ms segment timing.
 - NaN rules:
-  - NaN in the command: the driver substitutes a counter.
+  - NaN in the command: the driver substitutes a stamp from the host clock (C13).
   - NaN in the state: no echo is supported.
+- **Gripper.** `CoreState.gripper_cmd_timestamp_echo` is the same echo for the gripper command path (NaN without a gripper).
 
-**C2. Promoted state fields.** These go into `CoreState` because control needs them:
-- `cmd_timestamp_echo`.
+**C2. Promoted state fields** (dexhal contract 0.4, WI-40). These are first-class `CoreState` fields because control, recording or sensor fusion needs them. They are not diagnostics:
+- `host_timestamp`: the host-clock time (C13) at which the driver received the hardware sample. dexzero aligns arm states with camera frames on it. `timestamp` stays the hardware (controller) time, so both are kept on every packet.
+- `cmd_timestamp_echo` and `gripper_cmd_timestamp_echo` (C1).
 - `speed_scaling`: the 0–1 fraction of commanded speed the controller is actually applying, covering the pendant slider and reduced mode; NaN when unknown.
+- `override_code`: why the controller is not following the command this sample (`dexhal::math::contract::wire::override_code`): 0 none, 1 reflex, 2 safety limit, 3 watchdog, 4 unreachable. NaN when unsupported.
+- `wrench_valid`: 1 when `wrench` is trustworthy for control, 0 when it is not (on UR: after a payload/TCP/gravity change until the next tare), NaN when unknown. It is separate from `override_code` because it describes the sensor, not the motion.
 
 Everything else goes into diagnostics (C9).
 
@@ -128,7 +132,7 @@ Everything else goes into diagnostics (C9).
 - **The same conditioning on both sides.** The script and the kernel `Conditioner` both use a per-axis EMA with the same `compliance.native_filter_tau`, declared in the manifest. Neither models inertia.
 - **Payload must match.** Native reflexes require native payload, because `actual_TCP_force` gravity compensation uses the PolyScope payload.
 
-**C5. Delivery of state frames (nothing lost).**
+**C5. Delivery of state frames (nothing lost).** Being replaced by dexhal item 64 (thin drivers: batch `read_states`, manifest `latency.timing`); see WI-3.
 - **Events can't be lost.** Reflex and fault flags are latched (C3), and contact duration accumulates in the controller.
 - **Default: kernel clock.** The kernel keeps its own timer. `read_state` returns the newest sample. Samples skipped because of clock drift or jitter are delivered through a bounded catch-up ring, which dexzero ingests into its k-deep history in timestamp order. The driver counts `diag.dropped_samples`, which is only non-zero if that ring overflows.
 - **Option: state-paced.** A driver may declare `latency.state_paced`. Its `read_state` can then block, up to a deadline, for the next hardware sample, and dexzero may tick on its arrival.
@@ -168,12 +172,14 @@ The UR mapping:
 - **No automatic behavior.** Nothing reconnects automatically, and lifecycle actions never move the gripper.
 
 **C9. Diagnostics.**
-- A standard named `aux` block rather than a new wire struct:
-  - `applied_mode`, `override_active`, `override_steps`
-  - `stale_count`, `dropped_samples`, `cycle_overrun`
-  - `executed_cmd[6]`, `filtered_wrench[6]`, `contact_duration`
+- A standard named `aux` block rather than a new wire struct. As implemented:
+  - `diag_override[2]`: applied command type, override steps
+  - `diag_link[3]`: stale cycles, skipped RTDE samples, cycle overruns
+  - `diag_executed_cmd[6]`, `diag_filtered_wrench[6]`
+  - `diag_contact[2]`: contact duration, reflex latch duration
   - `joint_temp[n]`, `joint_current[n]`
-  - `controller_version`, `register_contract_version`
+  - `diag_config[4]`: register-contract version, config ack seq, result, command-flags echo
+- Anything control or recording depends on is promoted to `CoreState` instead (C2).
 - NaN where a field isn't supported.
 - Recorded and exposed by dexzero, never used for control.
 
@@ -203,13 +209,19 @@ The UR mapping:
 - each variant is its own cdylib, or
 - `create_math(config)` is added, so one plugin can serve all models.
 
+**C13. Host clock** (plugin ABI v5, WI-40).
+- **One timebase.** Every host-side time is on the `time.perf_counter` timebase: seconds from a monotonic, high-resolution, system-wide clock (QueryPerformanceCounter on Windows, `CLOCK_MONOTONIC` on Linux). Python (`time.perf_counter()`), the kernel and every driver in the same host therefore agree.
+- **Delegate.** The `no_std` core can't read a clock and keeps `forbid(unsafe_code)`, so the host passes the clock in: `dexhal::math::contract::HostClock = extern "C" fn() -> f64`. `dexhal_plugin::perf_counter` is the implementation (the only FFI); `driver_create(config, len, clock, out)` carries it across the plugin boundary, and `Plugin::create_driver` passes `perf_counter` by default (`create_driver_with_clock` for tests or another timebase).
+- **Use in the UR driver.** The RTDE reader thread stamps each packet on arrival (`host_timestamp`); the command stamps sent to the script, the echo ring and the stale check all use the same clock. A host clock never goes backwards, and the driver forces wire stamps to be strictly increasing.
+- **Not yet.** Mapping the controller clock to the host clock (rate and offset) is done by the kernel under dexhal item 63 (contract 0.5); the driver's part is WI-39.
+
 ## A5. Control design decisions
 
 **D1. Dense stream versus sparse waypoints ("smart mode").**
 
 One script supports both. The deployment picks the mode with manifest `control_freq_hz` and the kernel configuration:
 - **Dense mode (500 Hz).** The kernel streams `target_q`/`target_qd` every 2 ms, and the script servos with feedforward.
-- **Waypoint mode (about 100–125 Hz).** The kernel streams time-stamped waypoints. The script runs one-waypoint-buffered cubic Hermite segments, with durations from `cmd_timestamp` differences, at 500 Hz.
+- **Waypoint mode (about 100–125 Hz).** The kernel streams time-stamped waypoints. The script runs one-waypoint-buffered cubic Hermite segments, with durations from `cmd_timestamp` differences, at 500 Hz. A small drift correction keeps the lead near one period when the host and controller clocks run at different rates (deviation 7).
 
 | Criterion | Waypoint mode compared with dense |
 |---|---|
@@ -240,7 +252,7 @@ One script supports both. The deployment picks the mode with manifest `control_f
 
 **D4. Never use UR `force_mode()`.**
 - **Why.** Entering or leaving it forces a stop and causes a click and shake.
-- **What to use instead.** Every compliant behavior (admittance, wrench/guiding, YIELD) runs on the speed-control path (`speedj`/`speedl` plus velocity-from-force), so the arm is never in force mode.
+- **What to use instead.** Every compliant behavior (admittance, wrench/guiding, YIELD) runs on the speed-control path (`speedj` plus velocity-from-force), so the arm is never in force mode. Cartesian velocities are converted to joint velocities through the controller IK rather than `speedl` (deviation 8).
 - **Cost.** Wrench tracking is only as good as the admittance law, not UR's internal force loop. That's enough for light contact; it's no substitute for precise force regulation.
 - **`freedrive_mode()`** isn't used either, until hardware shows it switches in without a stop.
 
@@ -439,7 +451,7 @@ Outputs: ints
 | int 26 | `native_reflex_fired` code |
 | int 27 | applied `cmd_type` this cycle (90 on a config cycle) |
 | int 28 | override steps |
-| int 29 | override type |
+| int 29 | override type: 0 none, 1 commanded reflex, 2 safety latch, 3 watchdog, 4 unreachable (the Cartesian target of this cycle has no controller IK solution near the actual joints; the arm holds; not latched) |
 | int 30 | cycle overruns |
 | int 31 | contract version |
 | int 32 | config acknowledgement sequence |
@@ -562,6 +574,63 @@ Phases:
 3. **Phase 3.** Cartesian modes, wrench mode, native M-D-K admittance.
 4. **Phase 4.** Waypoint mode, more models, state pacing.
 
+## Implementation status (dexforge-ur)
+
+The shared driver is implemented in `rust/src/ur/`. Every model and variant uses the same `UrDriver<V: UrVariant, MAX>`. The models (`Ur5`, `Ur3e`) supply kinematics and manifests only, and there is one `cdylib` per variant in `plugins/`. Tested offline (`cargo test --workspace`) and against URSim 5.26 / UR5e (`cargo ursim`: the `ursim` test targets in `rust/tests/ursim/` and `plugins/ur5/tests/ursim.rs`, built only with the `ursim` feature).
+
+| WI | State | Notes |
+|---|---|---|
+| WI-21 URDF refresh | open | The `ur5` model already has UR5e geometry (`d1 = 0.1625`), which matches URSim. No import from UR's description repo yet. |
+| WI-22 multi-model | done | `src/ur/` plus the variants `Ur5Variant`, `Ur5RobotiqVariant`, `Ur3eVariant`. A trait `UrVariant` stands in for `UrModel`. |
+| WI-23 register contract v2 | done | The `registers.rs` table, generated script constants and budget/overlap tests. Implemented as in the B3 table: block 4 = limits, block 5 = test injection. The text of WI-29/31/32 still says block 5/7. |
+| WI-24 RTDE | partial | Protocol v2, 500 Hz recipes, missing or in-use fields rejected, a reader thread that keeps the newest sample and counts skipped ones (`diag_link`). There is no catch-up ring and no `rtde_set_watchdog`; the script watchdog covers a lost link. |
+| WI-25 Dashboard | done | Includes `power on` / `brake release` with a wait for `RUNNING`, and a remote-control check before powering up. |
+| WI-26 script loader | done | `no_op`, then `main` or `main_gripper`, assembled into one `def` with the constants header. The contract version is checked from the echo. |
+| WI-27 script port | done | Integer µs timestamp and watchdog, servo with feedforward, config dispatch. A motion thread issues `speedj` every cycle and the loop counts missed cycles (output int 30, `diag_link[2]`); see deviation 5. |
+| WI-28 lifecycle | done | See deviation 1. |
+| WI-29 `write_command` | done | All declared modes, including 50. See deviation 2. |
+| WI-30 `read_state` | done | `cmd_timestamp_echo` is the kernel's `cmd_timestamp`, rebuilt from a 512-entry ring. The C2 fields are filled; `host_timestamp` is the reader thread's receive time (C13). |
+| WI-31 contact and reflexes | done | Stop / yield / safety codes and the acknowledgement, verified on URSim with block 5 injection. |
+| WI-32 config plane | partial | Blocks 1, 2, 4 and 5, tare and setters are done. Not done: reading `calibration.conf`. |
+| WI-33 gripper | implemented, untested | URSim has no Robotiq; only the program compiles and runs. Needs hardware. |
+| WI-34 Cartesian / admittance | done (URSim) | 31 and 21 are verified. Wrench (40): v = F/D, and the bias cancels the wrench. Admittance (50) is declared (`cartesian_admittance: true`) and verified on URSim: hold, 10 N at K 1000 → 1.00 cm, bias cancel, K 1000 → 500 mid-stream without a jump, task-frame change, line trace, release; 0 overruns. Hardware and dexzero latency-injection tests are still open; see deviation 6. |
+| WI-35 waypoints | done (URSim) | Selected when `control_freq_hz` < `ur.controller_freq_hz` (`WAYPOINT_PERIOD` = 1 / `control_freq_hz`). Verified at 100 Hz: joint ramp smooth to within URSim's clock slips, Cartesian pose + rotation, admittance in waypoint mode with a stiffness change; 0 overruns. See deviation 7. |
+| WI-36 manifests | done | Includes `ur:` as the last section, plus the aux labels. `latency` values are not measured yet. |
+| WI-37 plugins | done | The variants are exported with `export_plugin!`; `forbid(unsafe_code)` is kept in the core crate. |
+| WI-39 clock sync | partial | The host clock and `host_timestamp` are done (C13). The estimator moved to the kernel (dexhal item 63); contract 0.5 adoption and controller-clock waypoint scheduling are deferred. |
+| WI-40 contract 0.4 / ABI v5 | done | See the WI. URSim asserts `host_timestamp` within a `perf_counter` bracket, a 0–50 ms echo round trip (about 6 ms measured), `wrench_valid` 1 → 0 after a payload change → 1 after tare, and `override_code` 3 and 4. |
+| WI-41 dexzero adoption | open | Only `twin.py`'s layout (62 slots, stamps `host_timestamp`) is updated. |
+| WI-38 tests | partial | Offline tests are done. URSim covers script compilation (every program, errors mapped to module and line), power-on at connect (the local-control refusal on default URSim; the power-on path needs Remote Control enabled), connect/reconnect, recovery from controller IK failures (guarded: override 4, no fault; an `inv_kin_convergence` exception that ends the program: link fault, then `clear_faults` restarts the script), all declared modes (including admittance and waypoint mode), watchdog, reflex codes and acknowledgement, safety latch, yield, config ack and standstill refusal, tare refusal, and runtime limits. The hardware suite (`cargo ur-hardware`) passes on URSim. Not covered: protective stop → `clear_faults`, latency vs. manifest, the 10-minute drop test, and the remaining hardware items. |
+
+Deviations from the WIs:
+
+1. **Connect does not send blocks 2 and 4.** The script starts with the manifest defaults as constants. Block 1 is sent only if a setter ran before `connect`. Otherwise the controller's payload and TCP are adopted into the shadow, with inertia as zero because RTDE does not report it.
+2. **Config scheduling.**
+   - Setters and vendor commands are synchronous: the call returns after the ack, and the motion continues meanwhile (D8).
+   - Only block 3 (admittance) is queued from `write_command`. It is resent every cycle until acknowledged, with no 1-in-2 cap, and dropped after 1 s.
+   - Idle preempts it.
+3. **I/O.** The analog outputs are taken as volts / 10 in the `standard_analog_output` ratio, current/voltage type fixed to voltage.
+4. **Script fixes found on URSim.** `get_tcp_force()` returns a pose, and a URScript variable cannot change type. The wrench is copied into a list through a temporary (`tcp_force`).
+   - A list variable cannot change length either, and an int literal must fit in int32 (the µs wrap constant is written as a float). Compile errors are rejected silently, and the previous program keeps running.
+   - `min`/`max` are `urcommon.script` loops over a list, not builtins; `sqrt` is scalar-only.
+5. **Motion thread and cycle budget.** URScript's per-cycle budget is small and dominated by interpreted statements; builtins (IK, pose and element-wise list arithmetic) are cheap. When a loop iteration spills into a second cycle, a `speedj(t = 2 ms)` issued by the loop expires and the arm decelerates.
+   - The loop therefore only publishes `[a, qd]`; `ur_motion_thread` replays it with `speedj` every cycle and counts cycles. The loop takes `dt` = elapsed cycles × 2 ms (watchdog, contact and latch timers, waypoint clock, M-D-K) and adds the missed cycles to output int 30.
+   - Hot paths use list arithmetic: the M-D-K step, Hermite evaluation, `scale_to_limits` and `joints_sub` (fast paths checked with the builtin `norm`, falling back to the exact per-joint loops), and the servo correction in its linear region.
+   - The `TIME_SLICE` override in `urcommon.script` was removed; `TIME_SLICE` comes from `ur.controller_freq_hz`.
+   - Measured on URSim: 0 overruns in dense, waypoint and admittance modes.
+6. **Admittance details.**
+   - Integrator: implicit (backward) Euler of m a + d v + k x = e per axis, `v' = (m v + (e − k x) dt) / (m + d dt + k dt²)`, unconditionally stable. m = 0 gives a first-order damper; m = d = 0 makes the axis rigid (x = v = 0).
+   - Changing block 3's `task_frame` re-expresses the deflection and its rate in the new frame, so the commanded pose doesn't jump.
+   - The wrench bias is subtracted in base axes before the rotation into `task_frame`.
+   - `cartesian_admittance: true` is declared before the hardware overrun check WI-34 asks for; revert it if hardware shows overruns.
+7. **Waypoint scheduling.** Segment ends accumulate `cmd_timestamp` gaps (host clock), so a constant clock-rate mismatch between host and controller used to grow the lead until the 2-period clamp, where every controller clock slip became a reference jump. Each new segment therefore removes `ur.waypoint_drift_gain` (default 0.1) of the lead error (lead − period), and scales the end velocity by host span ÷ segment duration so that it stays consistent with the displacement. URSim runs about 4 % slow and drops a real-time cycle every ~50 ms; the remaining catch-up shows as isolated velocity changes of ≤ 4e-3 rad/s per cycle.
+8. **No `speedl`.** At a singular or out-of-reach pose (URSim boots at `[0, −π/2, 0, −π/2, 0, 0]`, elbow and wrist singular), `speedl` raises `inv_kin_convergence`, a runtime exception that ends the program; the driver loses control and PolyScope shows a popup.
+   - Every Cartesian velocity (cmd 21, cmd 40, the YIELD reflex) and every Cartesian servo step (cmd 31, cmd 50) goes through `ik_move`: goal = actual TCP pose advanced by one cycle (base-axis rotation about the TCP, as `speedl`), joints from `get_inverse_kin(goal, qnear = q)`, velocity = joint step ÷ cycle, scaled to the joint limits, published as `speedj`. Cartesian acceleration limits are replaced by the joint acceleration limit.
+   - `get_inverse_kin_has_solution` is not sufficient: at the singular pose it reports a solution for an unreachable step, and `get_inverse_kin` returns q unchanged. `ik_move` therefore checks the solution with `get_forward_kin` (5 µm, 1e-5 rad), and refuses a solution whose joint step exceeds 20× the joint speed limit (another IK branch).
+   - `get_inverse_kin` has a dead band: for a step up to about 1 µm (1e-6 rad) it returns the seed unchanged. A 1 µm guard therefore flagged ordinary small steps as unreachable (sporadic override 4 at mode switches and path corners), so the guard is 5 µm. A sub-5 µm step that the IK misses simply doesn't move the arm. As a consequence, a twist slower than about 0.5 mm/s (1 µm per 2 ms cycle) produces no motion.
+   - A refused step stops the arm for that cycle and reports override type 4 (unreachable). It is not latched: a reachable target resumes motion. Verified on URSim (`ursim_cartesian_ik`), with 0 overruns in all tests.
+9. **Host–controller clock sync is only partly ported.** dexware's `connection.py` estimated `_hw_clock_offset` (host receive time − controller `timestamp`, re-estimated from every sample whose echo arrived within 4 ms of the command) and reported host-clock state timestamps. Here every packet carries both clocks: `CoreState.timestamp` is the raw controller time and `host_timestamp` is the host receive time on the shared `perf_counter` timebase (C13). Receive time includes the network and reader-thread latency (a fraction of a ms on a LAN), which dexware's offset estimate removed. The filtered estimator is dexhal item 63, run by the kernel.
+
 ## dexhal contract (`C:\code\dexforge\dexhal`)
 
 **WI-1: Command timestamp and echo** (C1, phase 1).
@@ -573,10 +642,7 @@ Phases:
 - Add `reflex_frame[7]`, or define reuse of `task_frame`.
 - Define the `native_reflex_fired` codes and the latch, acknowledge and re-arm rules.
 
-**WI-3: State delivery** (C5, phase 2).
-- Define the catch-up ring: an aux block of skipped samples (timestamp, `q`, `qd`, wrench), bounded, and drained on each read.
-- Add the optional `latency.state_paced` flag, with a blocking-read deadline and a timeout error.
-- Document `diag.dropped_samples`.
+**WI-3: State delivery** (C5, phase 2). Superseded by dexhal item 64 (thin drivers, contract 0.5): `read_states` batch reads replace the catch-up ring, and manifest `latency.timing` (`state_paced` / `kernel_clock`) replaces the `latency.state_paced` flag. What remains here is the UR adoption: remove the RTDE reader thread, drain the socket in `read_states`, poll the connect-time handshakes, and declare `state_paced`.
 
 **WI-4: Standard fault codes** (C7, phase 1). Adopt the dexzero `driver_fault` set; each driver documents its native-to-standard mapping.
 
@@ -593,6 +659,11 @@ Phases:
 **WI-9: Lifecycle wording** (C8, phase 1): `connect` is idempotent, `disconnect` leaves a safe hold, and the manifest adds `lifecycle.disconnect_power_off`.
 
 **WI-10: Multi-model plugins** (C12, phase 1). Decide between one cdylib per variant and `create_math(config)`.
+
+**WI-40: Contract 0.4 and host clock** (C2, C13; done).
+- `CoreState` gains `host_timestamp`, `cmd_timestamp_echo`, `gripper_cmd_timestamp_echo`, `speed_scaling`, `override_code` and `wrench_valid` after `native_reflex_fired` (`CoreState::LEN` 56 → 62), plus the `override_code` constants. `CONTRACT_VERSION` 0.4.0; manifests declare `version: "0.4"`.
+- `HostClock` in dexhal; `dexhal_plugin::perf_counter`; plugin `ABI_VERSION` 5 with the `clock` argument on `driver_create` and `PluginDriver::create(config, clock)`.
+- Mock driver stamps `host_timestamp`; sim bindings expose the new fields in `state_layout()`.
 
 ## dexzero (`C:\code\dexzero`)
 
@@ -632,6 +703,12 @@ Phases:
 - the acknowledgement
 - NaN as disabled
 - catch-up ingestion
+
+**WI-41: Adopt contract 0.4** (phase 1).
+- IPC state layout (`ipc/src/lib.rs` `state`), `client.py` field map, recorder and docs (`ipc.md`, `api.md`, `compliance.md`) carry the C2 fields as first-class fields, not aux.
+- [mcap.py](C:/code/dexzero/python/dexzero/mcap.py:313) publishes `host_timestamp` as the frame time (it publishes the controller time now), keeping `timestamp` alongside, so arm states align with camera frames.
+- The executor uses `override_code` and `wrench_valid` (do not run force reflexes on an invalid wrench) and `speed_scaling` (WI-17).
+- Fix the pre-existing dexhal drift that keeps the kernel from building: `inverse_kinematics` → `ik_one(…, IkKind::Near)` (`sim/src/lib.rs`, `kernel/src/math.rs`) and the new `DynamicsSource::Learned` (`kernel/src/runtime.rs`).
 
 **WI-20: UR arm configuration** (phase 1). Add `[[arm]]` params (IP, model, end effector) following WI-10, and an integration test against URSim.
 
@@ -774,6 +851,11 @@ Phases:
 - `create(config)` parses IP and the startup payload/TCP. The gripper counts come from the manifest. [r7]
 - Keep `forbid(unsafe_code)`.
 
+**WI-39: Host–controller clock sync** (phase 2). The host clock and the per-packet receive time are done under WI-40. The estimator, the mapped `timestamp` and their tests moved to dexhal item 63 (contract 0.5): the kernel maps `hw_timestamp` onto the host clock with the shared `dexhal::math::clock_sync`, so the driver no longer estimates or reports the mapping. What remains here:
+- **Adopt contract 0.5.** Rename `timestamp` → `hw_timestamp` and `host_timestamp` → `receive_time`, leave `timestamp` `NAN`, forward the kernel's `CoreCommand::cmd_timestamp` on the wire (and echo it) instead of stamping the send time, and forward `CoreCommand::hw_timestamp` as the basis cycle.
+- **Waypoint scheduling on the controller clock.** Waypoint rates are fixed and divide the controller rate (dexhal item 64), and each command carries the `hw_timestamp` of its basis state (dexhal item 63). Send the basis as a controller-cycle count in one int register; the script starts each segment at the basis cycle plus one period and ends it exactly N cycles later, so no clock mapping is needed in the driver. This removes the host-clock `cmd_timestamp` gap scheduling and `ur.waypoint_drift_gain`. The watchdog still compares wire `cmd_timestamp` values, so it is unaffected. Dense mode uses the same basis to extrapolate a late command by its age in cycles.
+- **Test.** On URSim (which runs ~4 % slow), the waypoint lead stays at one period with no drift correction.
+
 **WI-38: Tests** (every phase).
 - **Offline:**
   - the register table matches the generated script constants, and the register budget isn't exceeded
@@ -786,6 +868,7 @@ Phases:
   - connect, disconnect and reconnect with no gripper motion
   - each mode tracks its stream with lag at most the declared latency
   - a lost link stops the arm through the watchdog
+  - a Cartesian velocity at the singular boot pose holds the arm with override type 4 and no runtime exception; a twist rotates about the TCP in base axes
   - reflex codes, acknowledgement and re-arm, using wrench injection
   - each config block: ack, the nack codes (including standstill rejection), `tare_pending` after block 1, motion continuity across config cycles (no visible step in `actual_q`)
   - command flags: tare and calibration request and echo, refusal when not at standstill, and no re-trigger while the bit stays set [r7]
@@ -795,6 +878,7 @@ Phases:
   - the echo-measured latency matches the manifest
   - no dropped samples over 10 minutes
 - **On hardware:**
+  - the hardware suite (`cargo ur-hardware`, `rust/tests/hardware/`, also passes on URSim): free-space squares, circles and rotations relative to the start pose, for every move type (joint position and velocity, Cartesian pose, twist and admittance, wrench hold, 100 Hz waypoints). A host-side preflight rejects limits and singularities before motion; each run is recorded and validated from proprioception (tracking error, closure, lag, clean fault and override codes)
   - gripper behavior unchanged after the `rqcontrol.script` changes: commands, object detection, timestamp echo, counts loaded from the manifest, calibration on request (command flag bit 1)
   - force thresholds and the timing of the native-versus-kernel trigger
   - admittance stability and the cycle-overrun budget

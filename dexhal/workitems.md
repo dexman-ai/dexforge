@@ -648,3 +648,171 @@ Each item below originates from the gap analysis in `c:\code\dexzero\workitems.m
     - **Perf.** `dexhal/perf/arm_timing.rs` reports mean, robust max (10
       slowest seeds re-run 100× each) and hit rate for `ik_all`, `ik_one`
       (`Fast`) and `dls_ik`; results in the root README.
+
+62. Done: **[dexhal] [driver] [dexzero] Contract 0.4: host clock and first-class state fields.**
+    - **Host clock.** `contract::HostClock` (`extern "C" fn() -> f64`) and
+      `dexhal_plugin::perf_counter` (`time.perf_counter` timebase:
+      QueryPerformanceCounter / `CLOCK_MONOTONIC`). Plugin ABI 5:
+      `driver_create(config, len, clock, out)`, `PluginDriver::create(config,
+      clock)`; `Plugin::create_driver` passes `perf_counter`,
+      `create_driver_with_clock` another clock. `no_std` drivers keep
+      `forbid(unsafe_code)`.
+    - **`CoreState` (56 → 62).** `host_timestamp` (host receive time; `timestamp`
+      stays the hardware time), `cmd_timestamp_echo`,
+      `gripper_cmd_timestamp_echo`, `speed_scaling`, `override_code`
+      (`wire::override_code`: none, reflex, safety limit, watchdog,
+      unreachable) and `wrench_valid`, previously aux diagnostics in the UR
+      driver. `CONTRACT_VERSION` 0.4.0 (renumbered from 0.5.0; no client used the earlier 0.4); manifests declare `version: "0.4"`.
+    - Mock driver stamps `host_timestamp`; `dexforge-ur` fills every field
+      (URSim-verified); sim bindings expose them. dexzero adoption is
+      dexzero item 53.
+
+63. Open: **[dexhal] [driver] [dexzero] Contract 0.5: timestamp naming, command stamp and clock mapping.**
+    Thin drivers (no background reader threads; the kernel owns timing) read
+    samples in batches, so arrival time is no longer a usable sample time, and
+    `host_timestamp` is confusing for a dexzero client. The hardware clock is
+    mapped onto the host clock once, in the kernel, by a shared estimator.
+    Replaces the driver-side estimator of `dexforge-ur` WI-39.
+    - **`CoreState` timing fields.**
+
+      | Field | Written by | Meaning |
+      |---|---|---|
+      | `hw_timestamp` (was `timestamp`) | driver | Controller clock (s) or monotonic sample counter; `NAN` if none. Used by the kernel's $K$-deep latency alignment: it never jumps or drifts against controller cycles. |
+      | `receive_time` (was `host_timestamp`) | driver | Host-clock (`HostClock`) time the driver received or read the sample. Includes transport and batching delay. |
+      | `timestamp` (new meaning) | kernel | `hw_timestamp` mapped onto the host clock; equals `receive_time` until the mapping is valid, or always when `hw_timestamp` is `NAN`. Drivers leave it `NAN`. |
+      | `timestamp_source` (new) | kernel | `0` = `receive_time` fallback, `1` = mapped. Per sample, so recordings carry it. |
+      | `cmd_timestamp_echo`, `gripper_cmd_timestamp_echo` | driver | The `cmd_timestamp` of the newest (gripper) command the controller had applied. Round trip = `receive_time − cmd_timestamp_echo`. |
+
+    - **`CoreCommand::cmd_timestamp` (new).** Host-clock time the kernel issued
+      the command. The driver forwards it on the wire (UR: the µs counter
+      encoding and echo ring it uses today) instead of stamping its own send
+      time, and echoes it unchanged. The echo relates every state to the
+      command that produced it (dataset pairing, latency, stale and dropped
+      commands) independently of clock mapping, so it stays required wherever
+      the hardware supports it.
+    - **`CoreCommand::hw_timestamp` (new).** The `hw_timestamp` of the state
+      the command was computed from (`NAN` under `kernel_clock` or without a
+      hardware clock). It gives the controller the command's age in its own
+      cycles (current cycle − basis − dispatch), so it can extrapolate a late
+      command or schedule a waypoint without any host-to-controller mapping.
+      `cmd_timestamp` stays the host-clock identity and round-trip tag.
+    - **Estimator (`dexhal::math::clock_sync`).** `no_std`, fixed capacity, no
+      allocation; one instance per arm, fed `(hw_timestamp, receive_time)`
+      per sample, plus the echo round trip when available.
+      - Estimate offset and rate jointly as the lower envelope of
+        `receive_time − hw_timestamp` over a sliding window of tens of seconds
+        (lower convex hull / small LP; Moon, Skelly & Towsley 1999). A plain
+        windowed minimum is biased by rate × window (about 0.25 ms over 5 s at
+        50 ppm; 200 ms on URSim, which runs about 4 % slow).
+      - Works one-way: read-only, at any read rate, without the echo. The
+        result carries a fixed bias of the minimum one-way delay
+        (0.1–0.3 ms on a LAN); the echo round trip is reported as a check, not
+        required.
+      - Not valid until the rate is pinned (a few seconds of samples). Detect
+        jumps (controller restart, URSim cycle drops) from the residual and
+        re-seed. Slew rather than step, so `timestamp` stays monotonic.
+      - Diagnostics: offset, rate error (ppm), residual, minimum round trip.
+    - **dexzero (rename too).**
+      - The kernel runs the estimator after every `read_state` and writes
+        `timestamp` and `timestamp_source`.
+      - $K$-deep alignment (`executor.rs`: start-up, `read_driver`, fault
+        recovery `ts_offset`) switches from `timestamp()` to `hw_timestamp()`.
+      - The kernel stamps `CoreCommand::cmd_timestamp` and
+        `CoreCommand::hw_timestamp` on every write.
+      - Client-facing state, Python bindings, MCAP publish time and multi-arm
+        alignment use `timestamp` with the new meaning and expose
+        `hw_timestamp`, `receive_time` and `timestamp_source`; the `sim`
+        writes `hw_timestamp` instead of `timestamp`.
+    - **Drivers.** `dexforge-ur`: rename fields, forward `cmd_timestamp`,
+      update spec C13 and WI-39 (the estimator moves here; controller-clock
+      waypoint scheduling stays a driver item). Mock driver: same renames.
+    - **Contract.** `CoreState` 62 → 64 slots, `CoreCommand` + 2 slots;
+      `CONTRACT_VERSION` 0.5.0, plugin manifests `version: "0.5"`; update
+      `HostClock` docs and the README timing table and driver guides.
+    - **Tests.** Estimator: synthetic streams with a rate error (50 ppm and
+      4 %), batched reads, jumps and a startup fallback; `timestamp` stays
+      monotonic. URSim: the rate estimate matches the measured ratio and
+      `timestamp − receive_time` stays within the round trip. Wire round trip
+      and the echo of `cmd_timestamp` through the mock and UR drivers.
+
+64. Open: **[dexhal] [driver] [dexzero] Thin drivers: no driver threads, lossless batch reads, kernel-owned timing.**
+    Applies to every arm. A driver is transport I/O only; dexzero owns timing
+    and clocks. Motivated by the UR hardware runs: a free-running kernel timer
+    beats against the controller's 500 Hz cycle (doubled and missed command
+    cycles), and the RTDE reader thread exists only to stamp arrivals and keep
+    `read_state` non-blocking. Ships with item 63 in contract 0.5.
+    - **No threads, no timers in drivers.** Drivers stamp `receive_time` with
+      the `HostClock` and nothing else; they keep no loop, no sleep, no
+      per-cycle scheduling. Connect-time handshakes (script start, config
+      acknowledgements) poll the transport directly inside `connect` with a
+      timeout.
+    - **Lossless batch read.** `read_state` becomes `read_states(buffer,
+      deadline) -> n`: it drains every sample pending in the transport and
+      writes them oldest first as consecutive state records (capacity from
+      the manifest). Nothing is dropped by design; contact and force events
+      reach the kernel even when it ticks slower than the hardware.
+      - The OS buffer is the queue (TCP / UDP receive buffer, CAN adapter or
+        serial queue). Drivers size it at connect for seconds of headroom
+        (e.g. `SO_RCVBUF` 1–4 MB; Windows' 64 KB default holds only
+        ~100–200 ms of RTDE at 500 Hz).
+      - Overflow (more pending than the buffer holds, or transport
+        back-pressure) is counted in `diag.dropped_samples` and reported, never
+        silent.
+      - `deadline` (host clock): `0` / past = non-blocking; otherwise block
+        until at least one new sample arrives or the deadline passes
+        (`ArmError::Timeout`, no samples).
+      - Batched samples carry no meaningful arrival time; per-sample time
+        comes from `hw_timestamp` and the kernel's mapping (item 63).
+    - **Commands go out immediately.** `write_command` sends on the call and
+      never waits for state. Late arrival is made harmless, not prevented:
+      the command carries the `hw_timestamp` of its basis state (item 63), so
+      a controller that samples commands per cycle knows how many cycles late
+      it is and extrapolates with the feedforward; a missed cycle repeats the
+      last command extrapolated. No command lead (jitter buffer) by
+      default; a per-arm lead is an explicit opt-in that trades latency for
+      robustness.
+    - **Manifest `latency.timing`** declares which loop the arm needs:
+      - `state_paced`: the controller samples commands on a fixed cycle
+        (UR dense servo, Franka, KUKA FRI, Doosan RT). The kernel ticks on
+        each sample: block in `read_states`, compute on the newest, write. One
+        command per controller cycle, no beat. Waypoint (decimated) rates
+        are fixed and must divide the controller rate (UR: 100 / 125 / 250 Hz
+        at 500 Hz): the kernel ticks on every sample and plans on every Nth,
+        and the controller schedules each segment as exactly N cycles from
+        the command's `hw_timestamp`, with no host-clock gaps or drift
+        correction.
+      - `kernel_clock`: the hardware acts on commands on arrival (Piper and
+        other CAN / serial arms). The kernel runs its own timer and drains
+        non-blocking.
+      - Replaces the `latency.state_paced` flag and the catch-up ring of
+        `dexforge-ur` C5 / WI-3: batch reads deliver every sample in both
+        modes.
+    - **Vendor SDKs that own a thread or callback** (e.g. callback-driven
+      libfranka, Kinova Kortex, xArm SDK) are the exception. Prefer the
+      SDK's polling API where one exists (e.g. libfranka's
+      `readOnce` / `writeOnce` active control); otherwise the SDK callback
+      pushes into a bounded lock-free queue that `read_states` drains. The
+      thread is the SDK's, not the driver's, and the manifest says so.
+    - **dexzero.** One executor thread per arm (as today) runs the loop the
+      manifest declares. It ingests every sample into the $K$-deep history in
+      `hw_timestamp` order, computes on the newest, and writes. A missed
+      deadline skips the tick and is counted; the hardware watchdog covers
+      real outages. Multi-arm alignment uses `timestamp` (item 63).
+    - **Latency hygiene.** Host setup for Windows and Linux is in
+      [`machine_setup.md`](machine_setup.md); drivers set `TCP_NODELAY` and
+      the receive buffer size themselves.
+    - **Drivers.** `dexforge-ur`: remove the RTDE reader thread, drain the
+      socket in `read_states`, poll handshakes in `connect`, declare
+      `state_paced`; update spec C5, C13 and WI-3. Mock driver and sim: batch
+      reads. Piper (scaffold): `kernel_clock`, drain the CAN queue.
+    - **Contract.** `ArmDriver::read_state` → `read_states`, manifest
+      `latency.timing`, batch capacity; `CONTRACT_VERSION` 0.5.0 with item 63;
+      update the trait docs ("must not allocate or block" becomes "blocks
+      only up to `deadline`").
+    - **Tests.**
+      - Mock: batch ordering, overflow counting, deadline timeout,
+        non-blocking drain.
+      - URSim: no dropped samples over 60 s with reads only every 33 ms.
+      - Hardware (UR3e, `cargo ur-hardware`): under `state_paced`, the dense
+        joint wave has no doubled or missed command cycles and no ~60 Hz
+        chatter (`joint_pos_wave` velocity rms back to ~0.006 rad/s).

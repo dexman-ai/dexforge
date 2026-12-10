@@ -205,8 +205,10 @@ pub struct CoreState {
     pub gripper_width: f64,
     pub gripper_force: f64,
     pub gripper_has_object: f64,
-    /// Hardware timestamp (s) or monotonic sample counter for dynamic $k$-deep
-    /// latency alignment; `NAN` when the driver does not report one.
+    /// Hardware timestamp (s) of the sample on the controller's own clock, or
+    /// a monotonic sample counter, for dynamic $k$-deep latency alignment;
+    /// `NAN` when the driver does not report one. See also
+    /// [`host_timestamp`](Self::host_timestamp).
     pub timestamp: f64,
     /// Hardware operating mode code; `NAN` when not reported.
     pub robot_mode: f64,
@@ -216,6 +218,43 @@ pub struct CoreState {
     /// `1.0` when a controller script or native protective reflex fired /
     /// broke contract, `0.0` otherwise, `NAN` if unsupported.
     pub native_reflex_fired: f64,
+    /// Host-clock time (s, [`HostClock`](super::HostClock)) at which the
+    /// driver received this sample, for aligning arm state with other host
+    /// sensors (cameras). Includes the transport latency; `NAN` when unknown.
+    pub host_timestamp: f64,
+    /// Host-clock send time (s) of the newest command the controller had
+    /// applied when it produced this sample; `NAN` when not supported or not
+    /// yet known. `host_timestamp - cmd_timestamp_echo` is the round trip.
+    pub cmd_timestamp_echo: f64,
+    /// As [`cmd_timestamp_echo`](Self::cmd_timestamp_echo), for the gripper
+    /// command; `NAN` without a gripper or echo.
+    pub gripper_cmd_timestamp_echo: f64,
+    /// Fraction (0–1) of the commanded speed the controller applies (pendant
+    /// speed slider, reduced mode); `NAN` when unknown.
+    pub speed_scaling: f64,
+    /// Why the controller is not executing the commanded target this cycle,
+    /// one of [`override_code`]; `NAN` when not reported.
+    pub override_code: f64,
+    /// `1.0` when [`wrench`](Self::wrench) is trustworthy, `0.0` when its bias
+    /// is stale (e.g. payload changed, tare pending), `NAN` when unknown.
+    pub wrench_valid: f64,
+}
+
+/// [`CoreState::override_code`] values: why the controller holds or replaces
+/// the commanded target. A non-zero code is intentional, so the kernel must
+/// not treat the resulting tracking error as a fault.
+pub mod override_code {
+    /// Executing the commanded target.
+    pub const NONE: f64 = 0.0;
+    /// A commanded native reflex fired (see `native_reflex_fired`).
+    pub const REFLEX: f64 = 1.0;
+    /// A controller-internal protective force limit fired.
+    pub const SAFETY_LIMIT: f64 = 2.0;
+    /// The command watchdog expired (no fresh command); the arm holds.
+    pub const WATCHDOG: f64 = 3.0;
+    /// The target is unreachable (no IK solution, singularity); the arm holds
+    /// this cycle and resumes when the target becomes reachable.
+    pub const UNREACHABLE: f64 = 4.0;
 }
 
 impl CoreState {
@@ -240,6 +279,12 @@ impl CoreState {
         robot_mode: f64::NAN,
         fault_code: f64::NAN,
         native_reflex_fired: f64::NAN,
+        host_timestamp: f64::NAN,
+        cmd_timestamp_echo: f64::NAN,
+        gripper_cmd_timestamp_echo: f64::NAN,
+        speed_scaling: f64::NAN,
+        override_code: f64::NAN,
+        wrench_valid: f64::NAN,
     };
 
     /// Copy out of the front of `buffer`.
@@ -265,6 +310,12 @@ impl CoreState {
             robot_mode: r.scalar(),
             fault_code: r.scalar(),
             native_reflex_fired: r.scalar(),
+            host_timestamp: r.scalar(),
+            cmd_timestamp_echo: r.scalar(),
+            gripper_cmd_timestamp_echo: r.scalar(),
+            speed_scaling: r.scalar(),
+            override_code: r.scalar(),
+            wrench_valid: r.scalar(),
         })
     }
 
@@ -290,6 +341,12 @@ impl CoreState {
             self.robot_mode,
             self.fault_code,
             self.native_reflex_fired,
+            self.host_timestamp,
+            self.cmd_timestamp_echo,
+            self.gripper_cmd_timestamp_echo,
+            self.speed_scaling,
+            self.override_code,
+            self.wrench_valid,
         ]);
         Ok(())
     }
@@ -313,6 +370,12 @@ wire_views! {
     robot_mode: scalar,
     fault_code: scalar,
     native_reflex_fired: scalar,
+    host_timestamp: scalar,
+    cmd_timestamp_echo: scalar,
+    gripper_cmd_timestamp_echo: scalar,
+    speed_scaling: scalar,
+    override_code: scalar,
+    wrench_valid: scalar,
 }
 
 /// The control mode a [`CoreCommand`] selects, carried in
@@ -602,7 +665,7 @@ mod tests {
 
     #[test]
     fn copying_helpers_round_trip() {
-        assert_eq!(CoreState::LEN, 56);
+        assert_eq!(CoreState::LEN, 62);
         assert_eq!(CoreCommand::LEN, 109);
 
         let buf = ramp();
@@ -619,6 +682,17 @@ mod tests {
                 state.native_reflex_fired
             ),
             ([45.0, 46.0, 47.0, 48.0], 51.0, 52.0, 55.0)
+        );
+        assert_eq!(
+            (
+                state.host_timestamp,
+                state.cmd_timestamp_echo,
+                state.gripper_cmd_timestamp_echo,
+                state.speed_scaling,
+                state.override_code,
+                state.wrench_valid
+            ),
+            (56.0, 57.0, 58.0, 59.0, 60.0, 61.0)
         );
         let mut out = [-1.0f64; 128];
         state.write_to(&mut out).unwrap();
@@ -646,7 +720,7 @@ mod tests {
         assert_eq!(out[CoreCommand::LEN], -1.0);
 
         assert_eq!(
-            CoreState::read_from(&buf[..55]),
+            CoreState::read_from(&buf[..61]),
             Err(ArmError::BufferTooSmall)
         );
         assert_eq!(
@@ -676,8 +750,17 @@ mod tests {
         assert_eq!(view.robot_mode(), state.robot_mode);
         assert_eq!(view.fault_code(), state.fault_code);
         assert_eq!(view.native_reflex_fired(), state.native_reflex_fired);
+        assert_eq!(view.host_timestamp(), state.host_timestamp);
+        assert_eq!(view.cmd_timestamp_echo(), state.cmd_timestamp_echo);
+        assert_eq!(
+            view.gripper_cmd_timestamp_echo(),
+            state.gripper_cmd_timestamp_echo
+        );
+        assert_eq!(view.speed_scaling(), state.speed_scaling);
+        assert_eq!(view.override_code(), state.override_code);
+        assert_eq!(view.wrench_valid(), state.wrench_valid);
         assert_eq!(view.tail().len(), 128 - CoreState::LEN);
-        assert_eq!(view.tail()[0], 56.0);
+        assert_eq!(view.tail()[0], 62.0);
 
         let cmd = CoreCommand::read_from(&buf).unwrap();
         let view = CoreCommandView::new(&buf).unwrap();

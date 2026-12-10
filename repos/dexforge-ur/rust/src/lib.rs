@@ -1,7 +1,8 @@
 //! Ur arm drivers for dexhal.
 //!
 //! Each arm under [`drivers`] implements `dexhal::math::ArmModel` (generated
-//! kinematics, IK and dynamics) and `dexhal::math::ArmDriver` (hardware I/O).
+//! kinematics, IK and dynamics) and names its manifest variants. Hardware I/O
+//! is one implementation shared by every model: [`ur::UrDriver`].
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -10,9 +11,14 @@
 extern crate std;
 
 pub mod drivers;
+pub mod ur;
 
 // Per-arm re-exports (appended by codegen/scaffold.py).
-pub use drivers::ur5;
-pub use drivers::ur5::{Ur5, Ur5Driver};
 pub use drivers::ur3e;
-pub use drivers::ur3e::{Ur3e, Ur3eDriver};
+#[cfg(feature = "std")]
+pub use drivers::ur3e::Ur3eDriver;
+pub use drivers::ur3e::{Ur3e, Ur3eVariant};
+pub use drivers::ur5;
+pub use drivers::ur5::{Ur5, Ur5RobotiqVariant, Ur5Variant};
+#[cfg(feature = "std")]
+pub use drivers::ur5::{Ur5Driver, Ur5RobotiqDriver};
