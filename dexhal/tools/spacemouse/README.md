@@ -24,7 +24,7 @@ python teleop.py <plugin.dll> --config "host=192.168.1.10"
   python teleop.py ..\..\..\repos\dexforge-ur\target\debug\dexforge_ur_ur5.dll --config "host=127.0.0.1" --demo 6
   ```
 
-The plugin is loaded through the dexhal plugin C ABI (ABI 5, contract 0.4) with
+The plugin is loaded through the dexhal plugin C ABI (ABI 5, contract 0.5) with
 `ctypes`. The driver is given the library's own exported `dexhal_perf_counter`
 as its host clock, so its timestamps are on the `time.perf_counter()` timebase.
 Reading the device uses `pywinusb`, so device input is Windows only; `--demo`

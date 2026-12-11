@@ -8,7 +8,7 @@
 # unit tests, so it always matches the parser.
 
 driver: six-r                 # required; must equal the model's ArmModel::NAME
-version: "0.4"                # required; contract version the driver targets
+version: "0.5"                # required; contract version the driver targets
 control_freq_hz: 500          # required; rate at which the hardware expects commands
 control_modes: [joint_pos, joint_vel, cartesian_pose]   # required; natively executed targets:
                               #   joint_pos, joint_vel, joint_torque,
@@ -16,11 +16,16 @@ control_modes: [joint_pos, joint_vel, cartesian_pose]   # required; natively exe
 realtime: true                # optional (false); the driver needs a real-time thread
 
 latency:                      # required; delays measured in control cycles
-  state_staleness_cycles: 1   #   hardware sampling its state -> read_state returning
+  state_staleness_cycles: 1   #   hardware sampling its state -> read_states returning
   command_dispatch_cycles: 2  #   write_command returning -> hardware acting
   hardware_watchdog_ms: 20    #   optional; timeout of the hardware command-stream
                               #   watchdog armed in connect(). Omit when there is
                               #   none (the driver never runs a software watchdog)
+  timing: state_paced         #   optional; kernel_clock (default: the hardware acts
+                              #   on arrival, the kernel runs its own timer) or
+                              #   state_paced (the controller samples commands on a
+                              #   fixed cycle; the kernel ticks on each sample)
+  max_batch: 32               #   optional; records per read_states call (default 32)
 
 limits:
   # Required, one value per joint, finite and > 0. Take them from the URDF

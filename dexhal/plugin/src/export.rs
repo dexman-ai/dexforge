@@ -147,13 +147,20 @@ unsafe extern "C" fn disconnect<T: PluginDriver>(d: *mut c_void) -> FfiResult {
     guard(|| unsafe { driver::<T>(d) }.disconnect())
 }
 
-unsafe extern "C" fn read_state<T: PluginDriver>(
+unsafe extern "C" fn read_states<T: PluginDriver>(
     d: *mut c_void,
     buf: *mut f64,
     len: usize,
+    deadline: f64,
+    out_n: *mut usize,
 ) -> FfiResult {
-    // SAFETY: live handle and a buffer valid for `len` writes.
-    guard(|| unsafe { driver::<T>(d).read_state(slice_mut(buf, len)) })
+    guard(|| {
+        // SAFETY: live handle, a buffer valid for `len` writes and a valid
+        // out pointer.
+        let n = unsafe { driver::<T>(d).read_states(slice_mut(buf, len), deadline) }?;
+        unsafe { out_n.write(n) };
+        Ok(())
+    })
 }
 
 unsafe extern "C" fn write_command<T: PluginDriver>(
@@ -533,7 +540,7 @@ pub const fn vtable<T: PluginDriver>() -> PluginVTable {
         driver_manifest: driver_manifest::<T>,
         connect: connect::<T>,
         disconnect: disconnect::<T>,
-        read_state: read_state::<T>,
+        read_states: read_states::<T>,
         write_command: write_command::<T>,
         set_payload: set_payload::<T>,
         set_tcp_offset: set_tcp_offset::<T>,

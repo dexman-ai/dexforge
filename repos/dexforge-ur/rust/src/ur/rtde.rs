@@ -1,25 +1,40 @@
 //! Minimal RTDE client (protocol v2) for the driver (WI-24).
 //!
-//! One TCP connection to port 30004. The output recipe is decoded by a reader
-//! thread into a flat `f64` sample (every RTDE type fits: INT32 / UINT32 /
-//! UINT8 / BOOL exactly, UINT64 exactly for the bits used); the latest sample
-//! is kept with its sequence number, and the number of samples overwritten
-//! before anyone read them is counted. The input recipe is written by the
-//! caller's thread from a flat `f64` slice in recipe order.
+//! One TCP connection to port 30004, and no threads: the OS receive buffer
+//! (sized to [`RCVBUF_BYTES`] before connecting) is the sample queue, and
+//! [`Rtde::recv`] decodes the next output packet from it on the caller's
+//! thread, non-blocking or up to a deadline, into a flat `f64` sample (every
+//! RTDE type fits: INT32 / UINT32 / UINT8 / BOOL exactly, UINT64 exactly for
+//! the bits used). Nothing is overwritten: every packet is decoded in order.
+//! The input recipe is written from a flat `f64` slice in recipe order.
+//!
+//! Once streaming, the socket stays non-blocking and waits go through
+//! [`dexforge_ur_io::wait`] (`poll` / `WSAPoll`). A receive timeout
+//! (`SO_RCVTIMEO`) is not used: on Windows, after a timed-out receive the
+//! stack can hold arriving data for a timer tick (~16 ms) and release it as
+//! one burst.
 
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::string::{String, ToString};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use std::vec::Vec;
 
+use dexforge_ur_io::Ready;
 use dexhal::math::HostClock;
 
 pub const PORT: u16 = 30004;
 const PROTOCOL_VERSION: u16 = 2;
+
+/// Requested socket receive buffer: seconds of 500 Hz output at the recipe's
+/// size (Windows' 64 KB default holds ~100 ms). Best effort; the OS may cap it.
+pub const RCVBUF_BYTES: usize = 4 << 20;
+
+/// Bytes read from the socket per call.
+const RX_CHUNK: usize = 64 << 10;
+
+/// Longest wait for send-buffer space for one input packet.
+const SEND_TIMEOUT: Duration = Duration::from_secs(1);
 
 mod pkt {
     pub const REQUEST_PROTOCOL_VERSION: u8 = b'V';
@@ -225,40 +240,25 @@ fn setup(s: &mut TcpStream, kind: u8, prefix: &[u8], names: &[&str]) -> Result<R
     Ok(Recipe::new(id, names, parsed))
 }
 
-/// Latest output sample and link statistics.
-#[derive(Debug)]
-pub struct Latest {
-    pub data: Vec<f64>,
-    /// Incremented on every sample.
-    pub seq: u64,
-    /// [`HostClock`] time at which the sample's packet arrived (`NAN`
-    /// before the first sample).
-    pub received_at: f64,
-    /// Samples overwritten before [`Rtde::take_latest`] saw them.
-    pub skipped: u64,
-    unread: bool,
-    pub error: Option<String>,
-}
-
-struct Shared {
-    latest: Mutex<Latest>,
-    cond: Condvar,
-    stop: AtomicBool,
-}
-
 /// A started RTDE session.
 pub struct Rtde {
     stream: TcpStream,
     pub output: Recipe,
     pub input: Recipe,
-    shared: Arc<Shared>,
-    reader: Option<JoinHandle<()>>,
-    buf: Vec<u8>,
+    clock: HostClock,
+    /// Received bytes; `rx[rx_pos..]` is not yet decoded.
+    rx: Vec<u8>,
+    rx_pos: usize,
+    /// [`HostClock`] time of the socket read that delivered the newest bytes.
+    rx_time: f64,
+    tx: Vec<u8>,
+    open: bool,
 }
 
 impl Rtde {
-    /// Connect, negotiate v2, set up both recipes and start streaming. Each
-    /// output packet is stamped with `clock` as soon as it is read.
+    /// Connect, negotiate v2, set up both recipes and start streaming.
+    /// Packets are stamped with `clock` when the read that completes them
+    /// returns.
     pub fn start(
         host: &str,
         frequency_hz: f64,
@@ -268,7 +268,15 @@ impl Rtde {
         clock: HostClock,
     ) -> Result<Rtde, RtdeError> {
         let addr = super::resolve(host, PORT)?;
-        let mut s = TcpStream::connect_timeout(&addr, timeout)?;
+        let sock = socket2::Socket::new(
+            socket2::Domain::for_address(addr),
+            socket2::Type::STREAM,
+            Some(socket2::Protocol::TCP),
+        )?;
+        // Before connecting, so the TCP window scale can use it.
+        let _ = sock.set_recv_buffer_size(RCVBUF_BYTES);
+        sock.connect_timeout(&addr.into(), timeout)?;
+        let mut s: TcpStream = sock.into();
         s.set_nodelay(true)?;
         s.set_read_timeout(Some(timeout))?;
         s.set_write_timeout(Some(timeout))?;
@@ -292,81 +300,141 @@ impl Rtde {
         if expect(&mut s, pkt::START)?.first() != Some(&1) {
             return Err(RtdeError::Protocol("controller refused to start RTDE"));
         }
-
-        let shared = Arc::new(Shared {
-            latest: Mutex::new(Latest {
-                data: std::vec![f64::NAN; output.slots],
-                seq: 0,
-                received_at: f64::NAN,
-                skipped: 0,
-                unread: false,
-                error: None,
-            }),
-            cond: Condvar::new(),
-            stop: AtomicBool::new(false),
-        });
-        let rs = s.try_clone()?;
-        // Blocking: `shutdown` unblocks the reader. A dead controller shows
-        // up as a stale sample in `read_state`.
-        rs.set_read_timeout(None)?;
-        let recipe = output.clone();
-        let sh = shared.clone();
-        let reader = std::thread::Builder::new()
-            .name("ur-rtde-reader".into())
-            .spawn(move || reader_loop(rs, recipe, sh, clock))
-            .map_err(|e| RtdeError::Io(e.to_string()))?;
+        s.set_nonblocking(true)?;
 
         Ok(Rtde {
             stream: s,
             output,
             input,
-            shared,
-            reader: Some(reader),
-            buf: Vec::with_capacity(512),
+            clock,
+            // A full chunk always fits after compaction (< one packet left).
+            rx: Vec::with_capacity(RX_CHUNK + usize::from(u16::MAX)),
+            rx_pos: 0,
+            rx_time: f64::NAN,
+            tx: Vec::with_capacity(512),
+            open: true,
         })
     }
 
-    /// Copy the latest sample into `out` (resized) and mark it read; returns
-    /// its sequence number, host receive time and the skipped-sample count.
-    pub fn take_latest(&self, out: &mut Vec<f64>) -> Result<(u64, f64, u64), RtdeError> {
-        let mut l = self
-            .shared
-            .latest
-            .lock()
-            .map_err(|_| RtdeError::Protocol("RTDE reader panicked"))?;
-        if let Some(e) = &l.error {
-            return Err(RtdeError::Io(e.clone()));
+    /// Decode the next output packet into `out` (the output recipe's
+    /// `slots`) and return its receive time, oldest packet first. With
+    /// `deadline` `None` this never blocks; otherwise it blocks until a packet
+    /// is complete or `deadline` passes. `Ok(None)`: no packet.
+    pub fn recv(
+        &mut self,
+        out: &mut [f64],
+        deadline: Option<Instant>,
+    ) -> Result<Option<f64>, RtdeError> {
+        if out.len() < self.output.slots {
+            return Err(RtdeError::Protocol("output buffer shorter than the recipe"));
         }
-        out.clear();
-        out.extend_from_slice(&l.data);
-        l.unread = false;
-        Ok((l.seq, l.received_at, l.skipped))
+        loop {
+            if self.decode(out) {
+                return Ok(Some(self.rx_time));
+            }
+            let wait = match deadline {
+                None => None,
+                Some(d) => {
+                    let now = Instant::now();
+                    if now >= d {
+                        return Ok(None);
+                    }
+                    Some(d - now)
+                }
+            };
+            if !self.fill(wait)? && deadline.is_none() {
+                return Ok(None);
+            }
+        }
     }
 
-    /// Block until a sample newer than `seq` arrives (or the timeout).
-    pub fn wait_newer(&self, seq: u64, timeout: Duration) -> Result<u64, RtdeError> {
-        let deadline = Instant::now() + timeout;
-        let mut l = self
-            .shared
-            .latest
-            .lock()
-            .map_err(|_| RtdeError::Protocol("RTDE reader panicked"))?;
-        while l.seq <= seq {
-            if let Some(e) = &l.error {
-                return Err(RtdeError::Io(e.clone()));
+    /// Decode the next complete data package of the output recipe, skipping
+    /// other packets; `false` when no complete one is buffered.
+    fn decode(&mut self, out: &mut [f64]) -> bool {
+        let recipe = &self.output;
+        loop {
+            let pending = &self.rx[self.rx_pos..];
+            if pending.len() < 3 {
+                break;
             }
-            let now = Instant::now();
-            if now >= deadline {
-                return Err(RtdeError::Protocol("no RTDE sample within the timeout"));
+            let len = usize::from(u16::from_be_bytes([pending[0], pending[1]])).max(3);
+            if pending.len() < len {
+                break;
             }
-            l = self
-                .shared
-                .cond
-                .wait_timeout(l, deadline - now)
-                .map_err(|_| RtdeError::Protocol("RTDE reader panicked"))?
-                .0;
+            let kind = pending[2];
+            let body = &pending[3..len];
+            self.rx_pos += len;
+            if kind != pkt::DATA_PACKAGE || body.first() != Some(&recipe.id) {
+                continue;
+            }
+            let mut pos = 1;
+            let mut ok = true;
+            'fields: for (t, &off) in recipe.types.iter().zip(&recipe.offsets) {
+                let eb = t.element_bytes();
+                for k in 0..t.slots() {
+                    if pos + eb > body.len() {
+                        ok = false;
+                        break 'fields;
+                    }
+                    out[off + k] = t.decode(&body[pos..pos + eb]);
+                    pos += eb;
+                }
+            }
+            if ok {
+                return true;
+            }
         }
-        Ok(l.seq)
+        if self.rx_pos > 0 {
+            self.rx.drain(..self.rx_pos);
+            self.rx_pos = 0;
+        }
+        false
+    }
+
+    /// One socket read, waiting up to `wait` for data when none is pending;
+    /// `false` when nothing arrived.
+    fn fill(&mut self, wait: Option<Duration>) -> Result<bool, RtdeError> {
+        if !self.open {
+            return Err(RtdeError::Io("RTDE connection closed".into()));
+        }
+        if self.read_once()? {
+            return Ok(true);
+        }
+        match wait {
+            Some(t) if dexforge_ur_io::wait(&self.stream, Ready::Read, t)? => self.read_once(),
+            _ => Ok(false),
+        }
+    }
+
+    /// One non-blocking socket read; `false` when nothing was pending.
+    fn read_once(&mut self) -> Result<bool, RtdeError> {
+        let old = self.rx.len();
+        self.rx.resize(old + RX_CHUNK, 0);
+        let read = self.stream.read(&mut self.rx[old..]);
+        let now = (self.clock)();
+        let n = match read {
+            Ok(0) => {
+                self.rx.truncate(old);
+                self.open = false;
+                return Err(RtdeError::Io("RTDE connection closed".into()));
+            }
+            Ok(n) => n,
+            Err(e) => {
+                self.rx.truncate(old);
+                return match e.kind() {
+                    ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted => {
+                        Ok(false)
+                    }
+                    _ => {
+                        self.open = false;
+                        Err(e.into())
+                    }
+                };
+            }
+        };
+        self.rx.truncate(old + n);
+        self.rx_time = now;
+        Ok(true)
     }
 
     /// Send one input packet; `values` is the flat input recipe.
@@ -374,17 +442,36 @@ impl Rtde {
         if values.len() < self.input.slots {
             return Err(RtdeError::Protocol("input values shorter than the recipe"));
         }
-        self.buf.clear();
-        self.buf
+        self.tx.clear();
+        self.tx
             .extend_from_slice(&[0, 0, pkt::DATA_PACKAGE, self.input.id]);
         for (t, &off) in self.input.types.iter().zip(&self.input.offsets) {
             for k in 0..t.slots() {
-                t.encode(values[off + k], &mut self.buf);
+                t.encode(values[off + k], &mut self.tx);
             }
         }
-        let len = self.buf.len() as u16;
-        self.buf[..2].copy_from_slice(&len.to_be_bytes());
-        self.stream.write_all(&self.buf)?;
+        let len = self.tx.len() as u16;
+        self.tx[..2].copy_from_slice(&len.to_be_bytes());
+        // The socket takes a small packet whole unless the send buffer is
+        // full; then wait for space, up to SEND_TIMEOUT.
+        let deadline = Instant::now() + SEND_TIMEOUT;
+        let mut sent = 0;
+        while sent < self.tx.len() {
+            match self.stream.write(&self.tx[sent..]) {
+                Ok(0) => return Err(RtdeError::Io("RTDE connection closed".into())),
+                Ok(n) => sent += n,
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    let now = Instant::now();
+                    if now >= deadline
+                        || !dexforge_ur_io::wait(&self.stream, Ready::Write, deadline - now)?
+                    {
+                        return Err(RtdeError::Io("RTDE send timed out".into()));
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
         Ok(())
     }
 
@@ -394,70 +481,22 @@ impl Rtde {
     }
 
     fn shutdown(&mut self) {
-        self.shared.stop.store(true, Ordering::Relaxed);
+        if !self.open {
+            return;
+        }
+        self.open = false;
+        let _ = self.stream.set_nonblocking(false);
+        let _ = self
+            .stream
+            .set_write_timeout(Some(Duration::from_millis(200)));
         let _ = write_packet(&mut self.stream, pkt::PAUSE, &[]);
         let _ = self.stream.shutdown(Shutdown::Both);
-        if let Some(h) = self.reader.take() {
-            let _ = h.join();
-        }
     }
 }
 
 impl Drop for Rtde {
     fn drop(&mut self) {
-        if self.reader.is_some() {
-            self.shutdown();
-        }
-    }
-}
-
-fn reader_loop(mut s: TcpStream, recipe: Recipe, shared: Arc<Shared>, clock: HostClock) {
-    let mut body = Vec::with_capacity(1024);
-    let mut sample = std::vec![0.0; recipe.slots];
-    while !shared.stop.load(Ordering::Relaxed) {
-        let read = read_packet(&mut s, &mut body);
-        let received_at = clock();
-        let kind = match read {
-            Ok(k) => k,
-            Err(e) => {
-                if !shared.stop.load(Ordering::Relaxed) {
-                    if let Ok(mut l) = shared.latest.lock() {
-                        l.error = Some(std::format!("{e:?}"));
-                    }
-                    shared.cond.notify_all();
-                }
-                return;
-            }
-        };
-        if kind != pkt::DATA_PACKAGE || body.first() != Some(&recipe.id) {
-            continue;
-        }
-        let mut pos = 1;
-        let mut ok = true;
-        for (t, &off) in recipe.types.iter().zip(&recipe.offsets) {
-            let eb = t.element_bytes();
-            for k in 0..t.slots() {
-                if pos + eb > body.len() {
-                    ok = false;
-                    break;
-                }
-                sample[off + k] = t.decode(&body[pos..pos + eb]);
-                pos += eb;
-            }
-        }
-        if !ok {
-            continue;
-        }
-        if let Ok(mut l) = shared.latest.lock() {
-            l.data.copy_from_slice(&sample);
-            l.seq += 1;
-            l.received_at = received_at;
-            if l.unread {
-                l.skipped += 1;
-            }
-            l.unread = true;
-        }
-        shared.cond.notify_all();
+        self.shutdown();
     }
 }
 
@@ -486,5 +525,77 @@ mod tests {
             FieldType::Int32.decode(&2147483647i32.to_be_bytes()),
             2147483647.0
         );
+    }
+
+    extern "C" fn zero() -> f64 {
+        0.0
+    }
+
+    fn packet(kind: u8, body: &[u8]) -> Vec<u8> {
+        let mut v = ((body.len() + 3) as u16).to_be_bytes().to_vec();
+        v.push(kind);
+        v.extend_from_slice(body);
+        v
+    }
+
+    fn data(id: u8, t: f64, x: i32) -> Vec<u8> {
+        let mut body = std::vec![id];
+        body.extend_from_slice(&t.to_be_bytes());
+        body.extend_from_slice(&x.to_be_bytes());
+        packet(pkt::DATA_PACKAGE, &body)
+    }
+
+    /// Packets are decoded in order without a thread: batched, split across
+    /// reads, other recipes and text skipped, deadlines honoured.
+    #[test]
+    fn recv_decodes_in_order_without_a_thread() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        client.set_nonblocking(true).unwrap();
+        let output = Recipe::new(
+            2,
+            &["timestamp", "x"],
+            std::vec![FieldType::Double, FieldType::Int32],
+        );
+        let mut rtde = Rtde {
+            stream: client,
+            output,
+            input: Recipe::new(3, &[], Vec::new()),
+            clock: zero,
+            rx: Vec::new(),
+            rx_pos: 0,
+            rx_time: f64::NAN,
+            tx: Vec::new(),
+            open: true,
+        };
+        let mut out = [0.0; 2];
+        let soon = || Some(Instant::now() + Duration::from_millis(500));
+
+        let mut wire = data(2, 1.0, 10);
+        wire.extend(packet(pkt::TEXT_MESSAGE, b"hello"));
+        wire.extend(data(9, 9.0, 99));
+        wire.extend(data(2, 2.0, 20));
+        let third = data(2, 3.0, 30);
+        wire.extend_from_slice(&third[..5]);
+        server.write_all(&wire).unwrap();
+
+        assert_eq!(rtde.recv(&mut out, soon()).unwrap(), Some(0.0));
+        assert_eq!(out, [1.0, 10.0]);
+        assert!(rtde.recv(&mut out, None).unwrap().is_some());
+        assert_eq!(out, [2.0, 20.0]);
+        assert_eq!(rtde.recv(&mut out, None).unwrap(), None, "partial packet");
+        assert_eq!(
+            rtde.recv(&mut out, Some(Instant::now() + Duration::from_millis(20)))
+                .unwrap(),
+            None,
+            "deadline"
+        );
+        server.write_all(&third[5..]).unwrap();
+        assert!(rtde.recv(&mut out, soon()).unwrap().is_some());
+        assert_eq!(out, [3.0, 30.0]);
+
+        drop(server);
+        assert!(rtde.recv(&mut out, soon()).is_err(), "closed");
     }
 }

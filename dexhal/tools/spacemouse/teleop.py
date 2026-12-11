@@ -19,10 +19,10 @@ import sys
 import threading
 import time
 
-ABI_VERSION = 5
-CONTRACT = (0, 4)
+ABI_VERSION = 6
+CONTRACT = (0, 5)
 
-# Wire layout (f64 slots) of the dexhal contract 0.4; see
+# Wire layout (f64 slots) of the dexhal contract 0.5; see
 # dexhal/src/math/contract/wire.rs.
 STATE_TCP_POSE = slice(16, 23)
 STATE_GRIPPER_WIDTH = 49
@@ -50,7 +50,8 @@ class FfiResult(C.Structure):
     _fields_ = [("status", C.c_uint32), ("model_error", C.c_uint32), ("fault", FfiStr)]
 
 
-STATUS = {1: "not supported", 2: "model error", 3: "buffer too small", 4: "fault", 5: "panic"}
+STATUS = {1: "not supported", 2: "model error", 3: "buffer too small", 4: "fault", 5: "panic", 6: "timeout"}
+BUFFER_TOO_SMALL = 3
 
 _drv = C.c_void_p
 _buf = C.POINTER(C.c_double)
@@ -68,7 +69,7 @@ class VTable(C.Structure):
         ("driver_manifest", C.c_void_p),
         ("connect", C.CFUNCTYPE(FfiResult, _drv)),
         ("disconnect", C.CFUNCTYPE(FfiResult, _drv)),
-        ("read_state", C.CFUNCTYPE(FfiResult, _drv, _buf, C.c_size_t)),
+        ("read_states", C.CFUNCTYPE(FfiResult, _drv, _buf, C.c_size_t, C.c_double, C.POINTER(C.c_size_t))),
         ("write_command", C.CFUNCTYPE(FfiResult, _drv, _buf, C.c_size_t)),
     ]
 
@@ -88,12 +89,13 @@ class Arm:
             raise RuntimeError(f"plugin ABI {self.vt.abi_version}, tool expects {ABI_VERSION}")
         if (self.vt.contract_major, self.vt.contract_minor) != CONTRACT:
             raise RuntimeError(
-                f"plugin contract {self.vt.contract_major}.{self.vt.contract_minor}, tool expects 0.4"
+                f"plugin contract {self.vt.contract_major}.{self.vt.contract_minor}, tool expects 0.5"
             )
         # The library's own perf_counter rather than a Python callback, so the
-        # driver's threads never need the GIL.
+        # driver never needs the GIL.
         self.clock = HostClock(C.cast(self.lib.dexhal_perf_counter, C.c_void_p).value)
         self.state = (C.c_double * self.BUF)()
+        self.state_len = 64  # CoreState::LEN; grown to the manifest's state_len on first read
         self.cmd = (C.c_double * self.BUF)(*([math.nan] * self.BUF))
         handle = _drv()
         cfg = config.encode()
@@ -113,8 +115,17 @@ class Arm:
         self._check(self.vt.disconnect(self.handle), "disconnect")
 
     def read(self):
-        self._check(self.vt.read_state(self.handle, self.state, self.BUF), "read_state")
-        return self.state
+        """Drain every pending sample (non-blocking), keeping the newest in
+        `self.state`: a one-record buffer, so each call returns 0 or 1."""
+        n = C.c_size_t()
+        while True:
+            r = self.vt.read_states(self.handle, self.state, self.state_len, 0.0, C.byref(n))
+            if r.status == BUFFER_TOO_SMALL and self.state_len < self.BUF:
+                self.state_len += 1  # the aux tail; found once
+                continue
+            self._check(r, "read_states")
+            if n.value == 0:
+                return self.state
 
     def write(self, twist=None, gripper_width=math.nan):
         """Twist command, or idle when `twist` is None."""

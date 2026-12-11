@@ -205,11 +205,12 @@ pub struct CoreState {
     pub gripper_width: f64,
     pub gripper_force: f64,
     pub gripper_has_object: f64,
-    /// Hardware timestamp (s) of the sample on the controller's own clock, or
-    /// a monotonic sample counter, for dynamic $k$-deep latency alignment;
-    /// `NAN` when the driver does not report one. See also
-    /// [`host_timestamp`](Self::host_timestamp).
-    pub timestamp: f64,
+    /// Time (s) of the sample on the controller's own clock, as the hardware
+    /// reports it, for dynamic $k$-deep latency alignment and clock mapping;
+    /// `NAN` when the driver does not report one. Not comparable with host
+    /// times: [`timestamp`](Self::timestamp) is this time mapped to the host
+    /// clock.
+    pub hw_timestamp: f64,
     /// Hardware operating mode code; `NAN` when not reported.
     pub robot_mode: f64,
     /// Driver / controller status or fault code (`0.0` = healthy, `NAN` = not
@@ -219,12 +220,12 @@ pub struct CoreState {
     /// broke contract, `0.0` otherwise, `NAN` if unsupported.
     pub native_reflex_fired: f64,
     /// Host-clock time (s, [`HostClock`](super::HostClock)) at which the
-    /// driver received this sample, for aligning arm state with other host
-    /// sensors (cameras). Includes the transport latency; `NAN` when unknown.
-    pub host_timestamp: f64,
-    /// Host-clock send time (s) of the newest command the controller had
+    /// driver received (or read) this sample. Includes the transport latency
+    /// and read jitter; `NAN` when unknown.
+    pub receive_time: f64,
+    /// [`CoreCommand::cmd_timestamp`] of the newest command the controller had
     /// applied when it produced this sample; `NAN` when not supported or not
-    /// yet known. `host_timestamp - cmd_timestamp_echo` is the round trip.
+    /// yet known. `receive_time - cmd_timestamp_echo` is the round trip.
     pub cmd_timestamp_echo: f64,
     /// As [`cmd_timestamp_echo`](Self::cmd_timestamp_echo), for the gripper
     /// command; `NAN` without a gripper or echo.
@@ -238,6 +239,26 @@ pub struct CoreState {
     /// `1.0` when [`wrench`](Self::wrench) is trustworthy, `0.0` when its bias
     /// is stale (e.g. payload changed, tare pending), `NAN` when unknown.
     pub wrench_valid: f64,
+    /// Host-clock time (s, [`HostClock`](super::HostClock)) of the sample:
+    /// [`hw_timestamp`](Self::hw_timestamp) mapped through the kernel's clock
+    /// estimate ([`ClockSync`](crate::math::clock_sync::ClockSync)), or
+    /// [`receive_time`](Self::receive_time) until the mapping is valid (see
+    /// [`timestamp_source`](Self::timestamp_source)). Use it to align arm
+    /// state with other host sensors (cameras). Filled by the kernel; drivers
+    /// leave it `NAN`.
+    pub timestamp: f64,
+    /// Which time [`timestamp`](Self::timestamp) holds, one of
+    /// [`timestamp_source`]; filled by the kernel with `timestamp`.
+    pub timestamp_source: f64,
+}
+
+/// [`CoreState::timestamp_source`] values.
+pub mod timestamp_source {
+    /// `timestamp` is `receive_time` (no valid clock mapping yet, or the
+    /// hardware reports no `hw_timestamp`).
+    pub const RECEIVE_TIME: f64 = 0.0;
+    /// `timestamp` is `hw_timestamp` mapped to the host clock.
+    pub const MAPPED: f64 = 1.0;
 }
 
 /// [`CoreState::override_code`] values: why the controller holds or replaces
@@ -275,16 +296,18 @@ impl CoreState {
         gripper_width: f64::NAN,
         gripper_force: f64::NAN,
         gripper_has_object: f64::NAN,
-        timestamp: f64::NAN,
+        hw_timestamp: f64::NAN,
         robot_mode: f64::NAN,
         fault_code: f64::NAN,
         native_reflex_fired: f64::NAN,
-        host_timestamp: f64::NAN,
+        receive_time: f64::NAN,
         cmd_timestamp_echo: f64::NAN,
         gripper_cmd_timestamp_echo: f64::NAN,
         speed_scaling: f64::NAN,
         override_code: f64::NAN,
         wrench_valid: f64::NAN,
+        timestamp: f64::NAN,
+        timestamp_source: f64::NAN,
     };
 
     /// Copy out of the front of `buffer`.
@@ -306,16 +329,18 @@ impl CoreState {
             gripper_width: r.scalar(),
             gripper_force: r.scalar(),
             gripper_has_object: r.scalar(),
-            timestamp: r.scalar(),
+            hw_timestamp: r.scalar(),
             robot_mode: r.scalar(),
             fault_code: r.scalar(),
             native_reflex_fired: r.scalar(),
-            host_timestamp: r.scalar(),
+            receive_time: r.scalar(),
             cmd_timestamp_echo: r.scalar(),
             gripper_cmd_timestamp_echo: r.scalar(),
             speed_scaling: r.scalar(),
             override_code: r.scalar(),
             wrench_valid: r.scalar(),
+            timestamp: r.scalar(),
+            timestamp_source: r.scalar(),
         })
     }
 
@@ -337,16 +362,18 @@ impl CoreState {
             self.gripper_width,
             self.gripper_force,
             self.gripper_has_object,
-            self.timestamp,
+            self.hw_timestamp,
             self.robot_mode,
             self.fault_code,
             self.native_reflex_fired,
-            self.host_timestamp,
+            self.receive_time,
             self.cmd_timestamp_echo,
             self.gripper_cmd_timestamp_echo,
             self.speed_scaling,
             self.override_code,
             self.wrench_valid,
+            self.timestamp,
+            self.timestamp_source,
         ]);
         Ok(())
     }
@@ -366,16 +393,18 @@ wire_views! {
     gripper_width: scalar,
     gripper_force: scalar,
     gripper_has_object: scalar,
-    timestamp: scalar,
+    hw_timestamp: scalar,
     robot_mode: scalar,
     fault_code: scalar,
     native_reflex_fired: scalar,
-    host_timestamp: scalar,
+    receive_time: scalar,
     cmd_timestamp_echo: scalar,
     gripper_cmd_timestamp_echo: scalar,
     speed_scaling: scalar,
     override_code: scalar,
     wrench_valid: scalar,
+    timestamp: scalar,
+    timestamp_source: scalar,
 }
 
 /// The control mode a [`CoreCommand`] selects, carried in
@@ -510,6 +539,16 @@ pub struct CoreCommand {
     pub gripper_target_width: f64,
     pub gripper_target_speed: f64,
     pub gripper_max_force: f64,
+    /// Host-clock time (s, [`HostClock`](super::HostClock)) at which the
+    /// kernel issued this command. The driver forwards it to the controller,
+    /// which echoes it in [`CoreState::cmd_timestamp_echo`]; a driver that
+    /// receives `NAN` (tools, test rigs) stamps its own clock instead.
+    pub cmd_timestamp: f64,
+    /// [`CoreState::hw_timestamp`] of the state this command was computed
+    /// from, so the controller knows the command's age in its own cycles;
+    /// `NAN` when the hardware reports no `hw_timestamp` or the arm acts on
+    /// arrival.
+    pub hw_timestamp: f64,
 }
 
 impl CoreCommand {
@@ -540,6 +579,8 @@ impl CoreCommand {
         gripper_target_width: f64::NAN,
         gripper_target_speed: f64::NAN,
         gripper_max_force: f64::NAN,
+        cmd_timestamp: f64::NAN,
+        hw_timestamp: f64::NAN,
     };
 
     /// The decoded [`control_mode`](Self::control_mode).
@@ -576,6 +617,8 @@ impl CoreCommand {
             gripper_target_width: r.scalar(),
             gripper_target_speed: r.scalar(),
             gripper_max_force: r.scalar(),
+            cmd_timestamp: r.scalar(),
+            hw_timestamp: r.scalar(),
         })
     }
 
@@ -610,6 +653,8 @@ impl CoreCommand {
             self.gripper_target_width,
             self.gripper_target_speed,
             self.gripper_max_force,
+            self.cmd_timestamp,
+            self.hw_timestamp,
         ]);
         Ok(())
     }
@@ -639,6 +684,8 @@ wire_views! {
     gripper_target_width: scalar,
     gripper_target_speed: scalar,
     gripper_max_force: scalar,
+    cmd_timestamp: scalar,
+    hw_timestamp: scalar,
 }
 
 impl CoreCommandView<'_> {
@@ -665,8 +712,8 @@ mod tests {
 
     #[test]
     fn copying_helpers_round_trip() {
-        assert_eq!(CoreState::LEN, 62);
-        assert_eq!(CoreCommand::LEN, 109);
+        assert_eq!(CoreState::LEN, 64);
+        assert_eq!(CoreCommand::LEN, 111);
 
         let buf = ramp();
         let state = CoreState::read_from(&buf).unwrap();
@@ -678,21 +725,23 @@ mod tests {
             (
                 state.io_analog_in,
                 state.gripper_has_object,
-                state.timestamp,
+                state.hw_timestamp,
                 state.native_reflex_fired
             ),
             ([45.0, 46.0, 47.0, 48.0], 51.0, 52.0, 55.0)
         );
         assert_eq!(
             (
-                state.host_timestamp,
+                state.receive_time,
                 state.cmd_timestamp_echo,
                 state.gripper_cmd_timestamp_echo,
                 state.speed_scaling,
                 state.override_code,
-                state.wrench_valid
+                state.wrench_valid,
+                state.timestamp,
+                state.timestamp_source
             ),
-            (56.0, 57.0, 58.0, 59.0, 60.0, 61.0)
+            (56.0, 57.0, 58.0, 59.0, 60.0, 61.0, 62.0, 63.0)
         );
         let mut out = [-1.0f64; 128];
         state.write_to(&mut out).unwrap();
@@ -710,9 +759,11 @@ mod tests {
                 cmd.task_frame[0],
                 cmd.reflex_threshold[0],
                 cmd.io_analog_out,
-                cmd.gripper_max_force
+                cmd.gripper_max_force,
+                cmd.cmd_timestamp,
+                cmd.hw_timestamp
             ),
-            (33.0, 52.0, 93.0, [102.0, 103.0, 104.0, 105.0], 108.0)
+            (33.0, 52.0, 93.0, [102.0, 103.0, 104.0, 105.0], 108.0, 109.0, 110.0)
         );
         let mut out = [-1.0f64; 128];
         cmd.write_to(&mut out).unwrap();
@@ -720,11 +771,11 @@ mod tests {
         assert_eq!(out[CoreCommand::LEN], -1.0);
 
         assert_eq!(
-            CoreState::read_from(&buf[..61]),
+            CoreState::read_from(&buf[..63]),
             Err(ArmError::BufferTooSmall)
         );
         assert_eq!(
-            CoreCommand::IDLE.write_to(&mut out[..108]),
+            CoreCommand::IDLE.write_to(&mut out[..110]),
             Err(ArmError::BufferTooSmall)
         );
     }
@@ -746,11 +797,11 @@ mod tests {
         assert_eq!(view.gripper_width(), state.gripper_width);
         assert_eq!(view.gripper_force(), state.gripper_force);
         assert_eq!(view.gripper_has_object(), state.gripper_has_object);
-        assert_eq!(view.timestamp(), state.timestamp);
+        assert_eq!(view.hw_timestamp(), state.hw_timestamp);
         assert_eq!(view.robot_mode(), state.robot_mode);
         assert_eq!(view.fault_code(), state.fault_code);
         assert_eq!(view.native_reflex_fired(), state.native_reflex_fired);
-        assert_eq!(view.host_timestamp(), state.host_timestamp);
+        assert_eq!(view.receive_time(), state.receive_time);
         assert_eq!(view.cmd_timestamp_echo(), state.cmd_timestamp_echo);
         assert_eq!(
             view.gripper_cmd_timestamp_echo(),
@@ -759,8 +810,10 @@ mod tests {
         assert_eq!(view.speed_scaling(), state.speed_scaling);
         assert_eq!(view.override_code(), state.override_code);
         assert_eq!(view.wrench_valid(), state.wrench_valid);
+        assert_eq!(view.timestamp(), state.timestamp);
+        assert_eq!(view.timestamp_source(), state.timestamp_source);
         assert_eq!(view.tail().len(), 128 - CoreState::LEN);
-        assert_eq!(view.tail()[0], 62.0);
+        assert_eq!(view.tail()[0], 64.0);
 
         let cmd = CoreCommand::read_from(&buf).unwrap();
         let view = CoreCommandView::new(&buf).unwrap();
@@ -786,6 +839,8 @@ mod tests {
         assert_eq!(view.gripper_target_width(), cmd.gripper_target_width);
         assert_eq!(view.gripper_target_speed(), cmd.gripper_target_speed);
         assert_eq!(view.gripper_max_force(), cmd.gripper_max_force);
+        assert_eq!(view.cmd_timestamp(), cmd.cmd_timestamp);
+        assert_eq!(view.hw_timestamp(), cmd.hw_timestamp);
     }
 
     #[test]
@@ -836,7 +891,7 @@ mod tests {
         assert!(decoded.target_pose[0].is_nan());
 
         assert!(CoreStateView::new(&buf[..55]).is_err());
-        assert!(CoreCommandViewMut::new(&mut cmd[..108]).is_err());
+        assert!(CoreCommandViewMut::new(&mut cmd[..110]).is_err());
     }
 
     #[test]

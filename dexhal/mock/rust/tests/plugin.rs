@@ -32,10 +32,13 @@ fn write(d: &mut dyn ArmDriver, cmd: &CoreCommand) {
     d.write_command(&buf).unwrap();
 }
 
+/// The newest of the pending records.
 fn read(d: &mut dyn ArmDriver) -> Vec<f64> {
-    let mut buf = vec![0.0; d.manifest().state_len()];
-    d.read_state(&mut buf).unwrap();
-    buf
+    let len = d.manifest().state_len();
+    let mut buf = vec![0.0; 8 * len];
+    let n = d.read_states(&mut buf, 0.0).unwrap();
+    assert!((1..8).contains(&n), "{n} records");
+    buf[(n - 1) * len..n * len].to_vec()
 }
 
 fn padded(q: [f64; 6]) -> [f64; MAX_DOF] {
@@ -63,13 +66,13 @@ fn manifest_crosses_the_boundary_unchanged() {
 fn host_clock_is_passed_to_the_driver() {
     let mut d = plugin().create_driver_with_clock(b"", fake_clock).unwrap();
     let state = CoreState::read_from(&read(&mut d)).unwrap();
-    assert_eq!(state.host_timestamp, 1234.5);
+    assert_eq!(state.receive_time, 1234.5);
 
     let mut d = plugin().create_driver(b"").unwrap();
     let before = dexhal_plugin::perf_counter();
     let state = CoreState::read_from(&read(&mut d)).unwrap();
     let after = dexhal_plugin::perf_counter();
-    assert!((before..=after).contains(&state.host_timestamp));
+    assert!((before..=after).contains(&state.receive_time));
 }
 
 #[test]
@@ -86,22 +89,53 @@ fn data_plane_matches_the_direct_driver() {
     let mut direct = MockDriver::default_arm().unwrap().with_clock(fake_clock);
     loaded.connect().unwrap();
     direct.connect().unwrap();
+    let mut last = Vec::new();
     for k in 0..8 {
         let cmd = command([0.1 * k as f64; 6]);
         write(&mut loaded, &cmd);
         write(&mut direct, &cmd);
         let (a, b) = (read(&mut loaded), read(&mut direct));
         assert!(same(&a, &b), "state differs after write {k}");
+        last = a;
     }
-    let state = CoreState::read_from(&read(&mut loaded)).unwrap();
+    let mut empty = vec![0.0; loaded.manifest().state_len()];
+    assert_eq!(loaded.read_states(&mut empty, 0.0), Ok(0));
+    assert_eq!(
+        loaded.read_states(&mut empty, fake_clock() + 0.001),
+        Err(ArmError::Timeout)
+    );
+    let state = CoreState::read_from(&last).unwrap();
     assert!((state.q[0] - 0.4).abs() < 1e-12);
     loaded.disconnect().unwrap();
 }
 
 #[test]
+fn command_timestamp_is_echoed() {
+    let mut d = plugin().create_driver_with_clock(b"", fake_clock).unwrap();
+    let depth = d.manifest().command_dispatch_cycles as usize
+        + d.manifest().state_staleness_cycles as usize
+        + 1;
+    let mut cmd = command([0.0; 6]);
+    cmd.cmd_timestamp = 7.25;
+    for _ in 0..depth {
+        write(&mut d, &cmd);
+    }
+    let state = CoreState::read_from(&read(&mut d)).unwrap();
+    assert_eq!(state.cmd_timestamp_echo, 7.25);
+    assert!(state.hw_timestamp.is_nan() && state.timestamp.is_nan());
+
+    cmd.cmd_timestamp = f64::NAN;
+    for _ in 0..depth {
+        write(&mut d, &cmd);
+    }
+    let state = CoreState::read_from(&read(&mut d)).unwrap();
+    assert_eq!(state.cmd_timestamp_echo, 1234.5);
+}
+
+#[test]
 fn errors_cross_the_boundary() {
     let mut d = plugin().create_driver(b"").unwrap();
-    assert_eq!(d.read_state(&mut [0.0; 3]), Err(ArmError::BufferTooSmall));
+    assert_eq!(d.read_states(&mut [0.0; 3], 0.0), Err(ArmError::BufferTooSmall));
     let mut cmd = command([0.0; 6]);
     cmd.control_mode = 99.0;
     let mut buf = vec![0.0; d.manifest().command_len()];

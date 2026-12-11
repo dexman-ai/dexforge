@@ -18,7 +18,7 @@ fixes their shape and supplies what is identical for every arm.
 | `generated_kinematics.rs`: `jacobian` | TCP re-referencing, tool-frame quantities, pseudo-inverse |
 | `generated_dynamics.rs`: `gravity`, `mass_matrix`, `coriolis`, `inverse_dynamics` of the arm's own links | Payload contribution to each of them |
 | `arm.rs`: `impl ArmModel for <Arm>` delegating to the three files above | `Arm`: the model plus runtime TCP, payload, gravity and calibration |
-| `manifest.yaml`, `connect`, `disconnect`, `read_state`, `write_command` | `ArmManifest`, the buffer layouts, `ArmDriver` |
+| `manifest.yaml`, `connect`, `disconnect`, `read_states`, `write_command` | `ArmManifest`, the buffer layouts, `ArmDriver` |
 | Tests against the real solver | Tests of the contract and the shared math, on a stand-in arm |
 
 `repos/dexforge-ur` is the reference for the driver side.
@@ -221,7 +221,7 @@ excited every joint (`4·DOF + 6` for pose samples). See the module docs.
 | Host-side model & dynamics | `ArmMath` (`Send`), `DynamicsState`, `CalibrationData` (95 × f64) |
 | Driver trait | `ArmDriver` (`Send`) |
 
-A hardware driver implements `manifest`, `connect`, `disconnect`, `read_state`,
+A hardware driver implements `manifest`, `connect`, `disconnect`, `read_states`,
 `write_command` and returns its `Arm` from `arm()` / `arm_mut()`. Everything
 else is provided: FK, Jacobian (base and tool axes), pseudo-inverse, IK,
 dynamics, inverse dynamics, and the configuration plane.
@@ -301,23 +301,61 @@ all-`f64` structs whose layout is the wire layout. Cartesian wire fields
 (`tcp_pose`, `tcp_twist`, `wrench`, `target_pose`, `target_twist`,
 `target_wrench`) are at the TCP origin in base axes; `CoreCommand::task_frame`
 carries the compliance task frame for delegated native compliance, and
-`CoreState` carries `timestamp` (or monotonic sample counter for dynamic
-$k$-deep latency alignment, on the hardware clock), `robot_mode`, `fault_code`,
-`native_reflex_fired`, `host_timestamp` (host-clock receive time, see
-`HostClock`), `cmd_timestamp_echo` / `gripper_cmd_timestamp_echo`,
-`speed_scaling`, `override_code` (`wire::override_code`) and `wrench_valid`.
+`CoreState` carries three clocks: `hw_timestamp` (hardware clock or monotonic
+sample counter, for dynamic $k$-deep latency alignment), `receive_time`
+(host-clock receive time, see `HostClock`) and `timestamp` (`hw_timestamp`
+mapped to the host clock by `math::clock_sync::ClockSync`, which the kernel
+fills; `timestamp_source` says whether it is mapped or still `receive_time`).
+It also carries `robot_mode`, `fault_code`, `native_reflex_fired`,
+`cmd_timestamp_echo` / `gripper_cmd_timestamp_echo`, `speed_scaling`,
+`override_code` (`wire::override_code`) and `wrench_valid`. `CoreCommand`
+carries `cmd_timestamp` (host clock, echoed in `cmd_timestamp_echo`) and
+`hw_timestamp` (the `hw_timestamp` of the state the command was computed from).
 The data plane works in place through views:
 
 ```rust
-fn read_state(&mut self, buffer: &mut [f64]) -> Result<(), ArmError> {
-    let mut state = CoreStateViewMut::new(buffer)?;
-    state.clear();                                // everything NAN = "not provided"
-    state.q()[..6].copy_from_slice(&self.q);
-    *state.in_contact() = 0.0;
-    state.tail().copy_from_slice(&self.motor_temps);   // aux fields
-    Ok(())
+fn read_states(&mut self, buffer: &mut [f64], deadline: f64) -> Result<usize, ArmError> {
+    let len = self.manifest.state_len();
+    let mut n = 0;
+    // Block (until `deadline`) only for the first sample, then drain.
+    while n < buffer.len() / len {
+        let wait = if n == 0 { deadline } else { 0.0 };
+        let Some(sample) = self.bus.recv(wait)? else { break };
+        let mut state = CoreStateViewMut::new(&mut buffer[n * len..(n + 1) * len])?;
+        state.clear();                                // everything NAN = "not provided"
+        state.q()[..6].copy_from_slice(&sample.q);
+        *state.hw_timestamp() = sample.counter;
+        state.tail().copy_from_slice(&sample.motor_temps);   // aux fields
+        n += 1;
+    }
+    if n == 0 && deadline > (self.clock)() { return Err(ArmError::Timeout); }
+    Ok(n)
 }
 ```
+
+`read_states` is a lossless batch read: it drains every sample pending in the
+transport, oldest first, and leaves the rest for the next call when the buffer
+is full. `deadline` `0` (or past) is non-blocking; otherwise the call blocks
+for the first sample and returns `ArmError::Timeout` at the deadline.
+
+#### Timing: drivers run no threads
+
+Drivers never spawn threads or timers and never resample; the kernel owns
+timing. The OS receive buffer (or the vendor SDK's queue) is the queue, sized at
+`connect` for seconds of headroom, and samples the transport lost are counted
+in the driver's diagnostics. `manifest.yaml` picks the kernel loop with
+`latency.timing`:
+
+- `kernel_clock` (default): the hardware acts on commands on arrival. The kernel
+  runs its own timer at `control_freq_hz` and drains `read_states`
+  non-blocking every cycle.
+- `state_paced`: the controller samples commands on a fixed cycle (UR RTDE,
+  Franka FCI). The kernel blocks in `read_states` and ticks when the
+  controller's `hw_timestamp` crosses the next cycle boundary, so commands
+  land in the controller's cycle.
+
+`latency.max_batch` (default 8) sizes one `read_states` call; the kernel reads
+again while a call fills the buffer.
 
 Slot offsets come from the struct definitions (`offset_of!`), so there is no
 `unsafe` and no copy. `CoreState::read_from` / `write_to` remain for code that
@@ -391,7 +429,7 @@ loops directly.
 | **7-DOF null-space posture** | Leave `native.nullspace_posture: false`. | Set `native.nullspace_posture: true` and read `CoreCommand::target_q` alongside `target_pose` during `NativeCartesianImpedance` / `NativeCartesianAdmittance`. | On host routes (Routes 3–6), projects $\tau_{\text{null}}$ or commands all 7 joints directly. On native Cartesian routes, populates `target_q = reference.q` when `native.nullspace_posture` is `true`. |
 | **Protective reflexes (`native.contact_detection`, `native.reflexes`)** | Set both to `false`; leave `in_contact` and `native_reflex_fired` as `NAN`. | Report `in_contact` (`0.0`/`1.0`), accept `reflex_threshold` and `reflex_action_code` (`STOP`/`YIELD`/`RETRACT`), and set `CoreState::native_reflex_fired = 1.0` when a controller reflex or script triggers. | Monitors the conditioned host wrench (from sensor or motor-current residual) every cycle and triggers `STOP`, `YIELD`, or `RETRACT` on the host; coordinates with `native_reflex_fired` when delegated. |
 | **Tool, payload & gravity (`native.payload`, `native.tcp_offset`, `set_*_native`)** | Leave `set_payload_native`, `set_tcp_offset_native`, and `set_gravity_native` at their default `Err(ArmError::NotSupported)`. | Implement the `set_*_native` hooks to inform the controller's internal kinematics/gravity model and return `Ok(())` (`Applied::Native`). | Applies the change to the host `Arm` model in both cases; when `Applied::Host`, compensates TCP offset, payload dynamics, and gravity direction entirely on the host. |
-| **Latency & timing (`CoreState::timestamp`, `latency.*_cycles`)** | Declare static `state_staleness_cycles` and `command_dispatch_cycles` in `manifest.yaml`; write a packet counter or bus timestamp to `CoreState::timestamp` if available, else `NAN`. | Stamp `CoreState::timestamp` with the hardware clock (s) or monotonic sample counter on every packet. | Aligns delayed measurements against its $K$-deep reference history ring using `timestamp` (falling back to static `state_staleness_cycles` when `NAN`) and rolls the state forward to $(q_{\text{actual}}, \dot{q}_{\text{actual}})$. |
+| **Latency & timing (`CoreState::hw_timestamp`, `latency.*_cycles`)** | Declare static `state_staleness_cycles` and `command_dispatch_cycles` in `manifest.yaml`; write a packet counter or bus timestamp to `CoreState::hw_timestamp` if available, else `NAN`; stamp `receive_time`. | Stamp `CoreState::hw_timestamp` with the hardware clock (s) or monotonic sample counter and `receive_time` with the host clock on every packet; echo `CoreCommand::cmd_timestamp`. | Maps `hw_timestamp` to the host clock (`timestamp`) and aligns delayed measurements against its $K$-deep reference history ring using `hw_timestamp` (falling back to static `state_staleness_cycles` when `NAN`) and rolls the state forward to $(q_{\text{actual}}, \dot{q}_{\text{actual}})$. |
 | **Watchdog / command stop** | No software timer thread in the driver. Configure the motor drive's hardware watchdog register in `connect()` if present; on `CoreCommand::IDLE` (all `NAN`), send a static hold or zero-damped command (`kp = 0, kd = kd_safe, tau = 0`). | Configure the controller's native stream watchdog (e.g., RTDE / `libfranka` timeout) in `connect()` and report timeout faults in `CoreState::fault_code`. | Streams a jerk-limited `stop()` whenever a client disconnects or a command expires; relies on the hardware watchdog only if the kernel process itself dies. |
 | **Lifecycle & faults (`connect`, `disconnect`, `clear_faults`)** | `connect()` opens the bus and enables drives; `disconnect()` disables drives and closes the bus; report drive faults in `CoreState::fault_code`. No separate `enable`/`disable` state machine. | Same 3 lifecycle hooks (`connect`, `disconnect`, `clear_faults`), plus detailed `CoreState::robot_mode` and `fault_code` reporting from the controller. | Latches faults from `CoreState::fault_code` or `Err(ArmError::Fault(..))`, rejects new motion until `clear_faults()`, and re-seeds $q_{\text{ref}} \leftarrow q_{\text{actual}}$ upon recovery. |
 | **Limits (`limits.jerk`, `compliance.*`, `limits.cartesian_*`, `gripper.*`)** | Supply only the required `limits.velocity`, `limits.acceleration`, and `limits.effort`. Omit optional jerk, Cartesian, compliance, and gripper limits (`NAN`). | Populate `limits.jerk`, `limits.cartesian_velocity`, `limits.cartesian_acceleration`, `compliance.*` ($K_{\max}, D_{\min}, M_{\min}, F_{\max}$), and `gripper.*` from vendor specs. | Derives missing `limits.jerk` from acceleration and ramp time, and derives missing compliance clamps from loop latency $T_d$ and `effort_limits`. |
@@ -422,15 +460,18 @@ supplies `fk`, `jacobian`, `solve`, and SymPy `gravity` / `mass_matrix` /
      built-in hardware watchdog register if it has one, and enable the
      actuators in `connect()`.
    - Disable the actuators and close the bus in `disconnect()`.
-3. **`read_state(&mut self, state_buffer: &mut [f64])`**:
-   - Call `state.clear()` (sets all 62 slots of `CoreState` to `NAN`).
+3. **`read_states(&mut self, buffer: &mut [f64], deadline: f64)`**:
+   - Drain every pending bus sample into consecutive records (oldest first),
+     blocking until `deadline` only for the first; return the count, `Ok(0)`
+     when non-blocking and nothing is pending, or `ArmError::Timeout`.
+   - For each record, call `state.clear()` (sets all 62 slots of `CoreState` to `NAN`).
    - Copy joint encoder angles into `state.q()[..DOF]` and joint velocities
      into `state.qd()[..DOF]`.
    - If motor phase currents $i$ are available, write link-side effort
      $\tau = k_t \cdot n_{\text{gear}} \cdot i$ into `state.torques()[..DOF]`
      (or raw sensor floats into `state.wrench()`).
-   - Write `state.fault_code()` (`0.0` when healthy) and `state.timestamp()` if
-     the bus provides a packet counter or timestamp.
+   - Write `state.fault_code()` (`0.0` when healthy) and `state.hw_timestamp()`
+     if the bus provides a packet counter or timestamp.
    - Leave `tcp_pose`, `tcp_twist`, and every unmeasured slot as `NAN`.
 4. **`write_command(&mut self, cmd_buffer: &[f64])`**:
    - Read the slice for the supported mode (`cmd.target_q()[..DOF]`,
@@ -492,9 +533,9 @@ MIT-mode actuators with onboard PD loops).
      - `has_static_inertials: false` when the vendor obscures URDF link masses/inertias or when unmodelled harmonic-drive friction makes static URDF open-loop torque impedance (Route 3) inaccurate. Set `has_residual_inertials: true` when static URDF dynamics are still accurate enough for torque-residual wrench estimation (Route 6), or set `dynamics_source: vendor` to pass through the controller's internal `gravity_torque` (`DOF`), `coriolis_torque` (`DOF`), and `mass_matrix` (`DOF * DOF`) in the `CoreState` `aux` tail for per-tick control and shared memory.
      - `native.gravity_compensation: true` when the controller's `joint_torque` mode automatically adds link gravity and friction compensation.
    - Explicit controller compliance and Cartesian bounds: `limits.cartesian_velocity`, `limits.cartesian_acceleration`, and `compliance.*` ($K_{\max}, D_{\min}, M_{\min}, F_{\max}$).
-2. **Hardware state & reflex reporting in `read_state`:**
+2. **Hardware state & reflex reporting in `read_states`:**
    - Populate `tcp_pose` and `tcp_twist` (at the TCP origin in base axes) from the controller's internal model so `calibration_residual` can verify host-vs-controller agreement.
-   - Populate `timestamp` with the controller's hardware clock or packet counter so the kernel's $K$-deep latency compensation tracks variable network/RTDE jitter cycle by cycle.
+   - Populate `hw_timestamp` with the controller's hardware clock or packet counter so the kernel's $K$-deep latency compensation tracks variable network/RTDE jitter cycle by cycle.
    - Populate `robot_mode`, `fault_code`, `in_contact`, and `native_reflex_fired` (`1.0` when a controller protective reflex or URScript contract break occurs).
    - Populate `state.tail()` with any `aux` fields declared in `manifest.yaml`.
 3. **Native configuration & reflex delegation:**
@@ -548,7 +589,7 @@ reference export (`mock/rust/src/plugin.rs`); its tests in
 first).
 
 The host clock crosses the boundary as a `HostClock` (`extern "C" fn() -> f64`)
-passed to `driver_create`: `no_std` drivers stamp `host_timestamp` and any other
+passed to `driver_create`: `no_std` drivers stamp `receive_time` and any other
 host-side time with it. `create_driver` passes `dexhal_plugin::perf_counter`
 (seconds on the `time.perf_counter` timebase: QueryPerformanceCounter /
 `CLOCK_MONOTONIC`), so drivers, the kernel and Python share one clock;

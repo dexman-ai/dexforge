@@ -233,12 +233,23 @@ impl ArmDriver for LoadedDriver {
         unsafe { (self.vtable.disconnect)(self.handle).into_result() }
     }
 
-    fn read_state(&mut self, state_buffer: &mut [f64]) -> Result<(), ArmError> {
-        // SAFETY: live handle and a valid buffer.
+    fn read_states(&mut self, buffer: &mut [f64], deadline: f64) -> Result<usize, ArmError> {
+        let mut n = 0;
+        // SAFETY: live handle, a valid buffer and out pointer.
         unsafe {
-            (self.vtable.read_state)(self.handle, state_buffer.as_mut_ptr(), state_buffer.len())
-                .into_result()
+            (self.vtable.read_states)(
+                self.handle,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                deadline,
+                &mut n,
+            )
+            .into_result()
+        }?;
+        if n > buffer.len() / self.manifest().state_len() {
+            return Err(ArmError::Fault("driver plugin reported more records than fit"));
         }
+        Ok(n)
     }
 
     fn write_command(&mut self, cmd_buffer: &[f64]) -> Result<(), ArmError> {

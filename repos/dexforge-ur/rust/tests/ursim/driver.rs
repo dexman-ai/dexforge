@@ -19,25 +19,39 @@ fn ursim_end_to_end() {
     assert!(s0.tcp_pose.iter().all(|v| v.is_finite()));
     assert!(s0.wrench.iter().all(|v| v.is_finite()));
     assert_eq!(s0.native_reflex_fired, 0.0);
-    let t_a = s0.timestamp;
-    let h_a = s0.host_timestamp;
+    let t_a = s0.hw_timestamp;
+    let h_a = s0.receive_time;
     let before = dexhal_plugin::perf_counter();
     let s = rig.idle(0.2);
     let after = dexhal_plugin::perf_counter();
-    assert!(s.timestamp > t_a, "controller timestamp advances");
+    assert!(s.hw_timestamp > t_a, "controller timestamp advances");
     // host-side times are on the host's perf_counter clock
     assert!(
-        s.host_timestamp > h_a && s.host_timestamp > before && s.host_timestamp <= after,
-        "host_timestamp {} in ({before}, {after}]",
-        s.host_timestamp
+        s.receive_time > h_a && s.receive_time > before && s.receive_time <= after,
+        "receive_time {} in ({before}, {after}]",
+        s.receive_time
     );
     let echo = s.cmd_timestamp_echo;
-    let round_trip = s.host_timestamp - echo;
+    let round_trip = s.receive_time - echo;
     assert!(
         echo.is_finite() && (0.0..0.05).contains(&round_trip),
         "echo {echo}, round trip {round_trip}"
     );
     assert!(s.gripper_cmd_timestamp_echo.is_nan(), "no gripper");
+    // a kernel-issued cmd_timestamp is forwarded and echoed unchanged
+    let mut sent = Vec::new();
+    let mut s = rig.state();
+    for _ in 0..100 {
+        let mut c = CoreCommand::IDLE;
+        c.cmd_timestamp = dexhal_plugin::perf_counter() - 0.25;
+        sent.push(c.cmd_timestamp);
+        s = rig.cycle(&c);
+    }
+    assert!(
+        sent.contains(&s.cmd_timestamp_echo),
+        "echo {} is a forwarded cmd_timestamp",
+        s.cmd_timestamp_echo
+    );
     assert!((0.0..=1.0).contains(&s.speed_scaling));
     assert_eq!(s.wrench_valid, 1.0);
     let diag = rig.aux("diag_config");
@@ -642,12 +656,12 @@ fn ursim_waypoints() {
     let mut dqd: Vec<f64> = Vec::new();
     let (mut last_qd, mut last_ts) = (f64::NAN, f64::NAN);
     let s = rig.run(2.0, |t, s| {
-        if s.timestamp != last_ts {
-            let cycles = ((s.timestamp - last_ts) / 0.002).round();
+        if s.hw_timestamp != last_ts {
+            let cycles = ((s.hw_timestamp - last_ts) / 0.002).round();
             if t > 0.05 && t < 1.5 && cycles >= 1.0 {
                 dqd.push((s.qd[5] - last_qd).abs() / cycles);
             }
-            (last_qd, last_ts) = (s.qd[5], s.timestamp);
+            (last_qd, last_ts) = (s.qd[5], s.hw_timestamp);
         }
         let (w, dw) = ramp(t, 1.5);
         let mut q = q0;
@@ -658,9 +672,11 @@ fn ursim_waypoints() {
     let max_dqd = dqd.iter().fold(0.0_f64, |a, &b| a.max(b));
     let rough = dqd.iter().filter(|&&x| x > 4e-3).count() as f64 / dqd.len() as f64;
     println!(
-        "waypoints joint ramp 0.3 rad: final error {err:+.5} rad, qd change per cycle: max {max_dqd:.4}, {:.1}% above 4e-3, diag_link {:?}",
+        "waypoints joint ramp 0.3 rad: final error {err:+.5} rad, qd change per cycle: max {max_dqd:.4}, {:.1}% above 4e-3, diag_link {:?}, late ticks {}, late writes {}",
         100.0 * rough,
-        rig.aux("diag_link")
+        rig.aux("diag_link"),
+        rig.late,
+        rig.late_writes
     );
     assert!(err.abs() < 2e-3, "final error {err}");
     // the profile's peak acceleration is 0.66 rad/s² (1.3e-3 per cycle); steps

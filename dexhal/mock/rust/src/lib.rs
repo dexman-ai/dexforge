@@ -2,9 +2,14 @@
 //!
 //! `connect` and `disconnect` are no-ops. `write_command` pushes the command
 //! into a fixed-depth queue whose depth is the manifest's round-trip latency.
-//! `read_state` computes the state from the oldest queued command, so a
-//! command becomes visible after `command_dispatch_cycles +
-//! state_staleness_cycles` further writes.
+//! Each `write_command` is one hardware cycle: it produces one state sample,
+//! computed from the oldest queued command, so a command becomes visible after
+//! `command_dispatch_cycles + state_staleness_cycles` further writes. One
+//! sample is pending at creation. `read_states` drains the pending samples
+//! oldest first; at most [`MAX_PENDING`] are kept, and older ones are dropped
+//! and counted ([`MockDriver::dropped_samples`]), like an overflowing receive
+//! buffer. With nothing pending a blocking read sleeps until its deadline and
+//! returns [`ArmError::Timeout`] (immediately without a clock).
 //!
 //! In a motion [`ActiveMode`] the state echoes the commanded values: joint
 //! position, velocity and torque, TCP twist and wrench. [`ActiveMode::Idle`]
@@ -14,7 +19,10 @@
 //! NaN.
 //!
 //! With a [`HostClock`] ([`MockDriver::with_clock`], always set by the
-//! plugin), `host_timestamp` is the clock's value at `read_state`.
+//! plugin), `receive_time` is the clock's value at `read_states`. The state
+//! echoes the `cmd_timestamp` of the command it reflects, which `write_command`
+//! stamps from the clock when the caller left it `NAN`. There is no hardware
+//! clock: `hw_timestamp` stays `NAN`.
 //!
 //! The vendor command `"echo"` copies its payload into the response.
 //!
@@ -41,6 +49,9 @@ pub use plugin::dexhal_plugin_entry;
 
 pub use model::MockArm;
 
+/// Samples [`MockDriver`] keeps pending before dropping the oldest.
+pub const MAX_PENDING: usize = 64;
+
 /// Manifest of [`MockArm`], for clients that load it directly.
 pub const MANIFEST: &str = include_str!("../manifest.yaml");
 
@@ -50,6 +61,8 @@ pub struct MockDriver<A, const DOF: usize, const MAX: usize> {
     queue: VecDeque<CoreCommand>,
     held_q: [f64; MAX_DOF],
     clock: Option<HostClock>,
+    pending: VecDeque<CoreState>,
+    dropped: u64,
 }
 
 impl MockDriver<MockArm, 6, 1> {
@@ -67,16 +80,70 @@ impl<A: ArmModel<DOF, MAX>, const DOF: usize, const MAX: usize> MockDriver<A, DO
             + manifest.state_staleness_cycles as usize
             + 1;
         let queue = (0..depth).map(|_| CoreCommand::IDLE).collect();
-        Ok(Self {
+        let mut driver = Self {
             manifest,
             arm: Arm::new(),
             queue,
             held_q: [0.0; MAX_DOF],
             clock: None,
-        })
+            pending: VecDeque::with_capacity(MAX_PENDING),
+            dropped: 0,
+        };
+        driver.sample();
+        Ok(driver)
     }
 
-    /// Stamp `host_timestamp` with `clock`.
+    /// Samples lost to an overflowing pending queue.
+    pub fn dropped_samples(&self) -> u64 {
+        self.dropped
+    }
+
+    /// Samples waiting for `read_states`.
+    pub fn pending_samples(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// One hardware cycle: sample the state the oldest queued command produces.
+    fn sample(&mut self) {
+        let cmd = self.queue.front().copied().unwrap_or(CoreCommand::IDLE);
+        let moving = cmd.active_mode() != Some(ActiveMode::Idle);
+
+        if moving {
+            for i in 0..DOF {
+                if cmd.target_q[i].is_finite() {
+                    self.held_q[i] = cmd.target_q[i];
+                }
+            }
+        }
+
+        let mut q = [0.0; DOF];
+        q.copy_from_slice(&self.held_q[..DOF]);
+
+        let mut state = CoreState::UNKNOWN;
+        state.q = self.held_q;
+        let or_zero = |v: f64| if moving && v.is_finite() { v } else { 0.0 };
+        for i in 0..DOF {
+            state.qd[i] = or_zero(cmd.target_qd[i]);
+            state.torques[i] = or_zero(cmd.target_torques[i]);
+        }
+        state.tcp_pose = pose_to_xyz_quat(&self.arm.fk(&q));
+        if moving {
+            state.tcp_twist = cmd.target_twist;
+            state.wrench = cmd.target_wrench;
+        }
+        state.io_digital_in = cmd.io_digital_out_state;
+        state.io_analog_in = cmd.io_analog_out;
+        state.gripper_width = cmd.gripper_target_width;
+        state.cmd_timestamp_echo = cmd.cmd_timestamp;
+
+        if self.pending.len() == MAX_PENDING {
+            self.pending.pop_front();
+            self.dropped += 1;
+        }
+        self.pending.push_back(state);
+    }
+
+    /// Stamp `receive_time` (and unset `cmd_timestamp`) with `clock`.
     pub fn with_clock(mut self, clock: HostClock) -> Self {
         self.clock = Some(clock);
         self
@@ -106,57 +173,41 @@ impl<A: ArmModel<DOF, MAX>, const DOF: usize, const MAX: usize> ArmDriver
         Ok(())
     }
 
-    fn read_state(&mut self, state_buffer: &mut [f64]) -> Result<(), ArmError> {
+    fn read_states(&mut self, buffer: &mut [f64], deadline: f64) -> Result<usize, ArmError> {
         let len = self.manifest.state_len();
-        if state_buffer.len() < len {
+        let capacity = buffer.len() / len;
+        if capacity == 0 {
             return Err(ArmError::BufferTooSmall);
         }
-        let cmd = self
-            .queue
-            .front()
-            .ok_or(ArmError::Fault("empty command queue"))?;
-        let moving = cmd.active_mode() != Some(ActiveMode::Idle);
-
-        if moving {
-            for i in 0..DOF {
-                if cmd.target_q[i].is_finite() {
-                    self.held_q[i] = cmd.target_q[i];
-                }
+        if self.pending.is_empty() {
+            let now = self.clock.map(|clock| clock());
+            if deadline <= 0.0 || now.is_some_and(|now| deadline <= now) {
+                return Ok(0);
             }
+            // Single-threaded: nothing can arrive before the deadline.
+            if let Some(now) = now {
+                std::thread::sleep(std::time::Duration::from_secs_f64(deadline - now));
+            }
+            return Err(ArmError::Timeout);
         }
-
-        let mut q = [0.0; DOF];
-        q.copy_from_slice(&self.held_q[..DOF]);
-
-        let mut state = CoreState::UNKNOWN;
-        state.q = self.held_q;
-        let or_zero = |v: f64| if moving && v.is_finite() { v } else { 0.0 };
-        for i in 0..DOF {
-            state.qd[i] = or_zero(cmd.target_qd[i]);
-            state.torques[i] = or_zero(cmd.target_torques[i]);
+        let receive_time = self.clock.map_or(f64::NAN, |clock| clock());
+        let n = capacity.min(self.pending.len());
+        for (record, mut state) in buffer.chunks_exact_mut(len).zip(self.pending.drain(..n)) {
+            state.receive_time = receive_time;
+            state.write_to(record)?;
+            record[CoreState::LEN..].fill(f64::NAN);
         }
-        state.tcp_pose = pose_to_xyz_quat(&self.arm.fk(&q));
-        if moving {
-            state.tcp_twist = cmd.target_twist;
-            state.wrench = cmd.target_wrench;
-        }
-        state.io_digital_in = cmd.io_digital_out_state;
-        state.io_analog_in = cmd.io_analog_out;
-        state.gripper_width = cmd.gripper_target_width;
-        if let Some(clock) = self.clock {
-            state.host_timestamp = clock();
-        }
-
-        state.write_to(state_buffer)?;
-        state_buffer[CoreState::LEN..len].fill(f64::NAN);
-        Ok(())
+        Ok(n)
     }
 
     fn write_command(&mut self, cmd_buffer: &[f64]) -> Result<(), ArmError> {
         if cmd_buffer.len() < self.manifest.command_len() {
             return Err(ArmError::BufferTooSmall);
         }
-        let cmd = CoreCommand::read_from(cmd_buffer)?;
+        let mut cmd = CoreCommand::read_from(cmd_buffer)?;
+        if cmd.cmd_timestamp.is_nan() {
+            cmd.cmd_timestamp = self.clock.map_or(f64::NAN, |clock| clock());
+        }
         let mode = cmd
             .active_mode()
             .ok_or(ArmError::Fault("unknown control_mode"))?;
@@ -165,6 +216,7 @@ impl<A: ArmModel<DOF, MAX>, const DOF: usize, const MAX: usize> ArmDriver
         }
         self.queue.pop_front();
         self.queue.push_back(cmd);
+        self.sample();
         Ok(())
     }
 

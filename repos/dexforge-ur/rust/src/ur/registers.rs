@@ -7,7 +7,7 @@
 //! cannot disagree.
 
 /// Version echoed by the script in [`output_int::CONTRACT_VERSION`].
-pub const CONTRACT_VERSION: i32 = 2;
+pub const CONTRACT_VERSION: i32 = 3;
 
 /// First register of the range used by the contract.
 pub const FIRST: usize = 24;
@@ -36,9 +36,13 @@ pub mod input_int {
     pub const CONFIG_BLOCK: usize = 32;
     /// Config only: sequence number, echoed in the ack.
     pub const CONFIG_SEQ: usize = 33;
-    /// Registers sent in every packet (24..=33).
-    pub const SENT: core::ops::RangeInclusive<usize> = CMD_TIMESTAMP..=CONFIG_SEQ;
-    /// Fixed registers, valid in every packet.
+    /// Fixed: `CoreCommand::hw_timestamp`, the controller time of the state
+    /// the command was computed from, in ms mod 2³¹ (WI-39). Waypoint
+    /// segments are scheduled from its differences.
+    pub const HW_TIMESTAMP: usize = 34;
+    /// Registers sent in every packet (24..=34).
+    pub const SENT: core::ops::RangeInclusive<usize> = CMD_TIMESTAMP..=HW_TIMESTAMP;
+    /// Fixed registers, valid in every packet (and [`HW_TIMESTAMP`]).
     pub const FIXED: core::ops::RangeInclusive<usize> = CMD_TIMESTAMP..=CMD_FLAGS;
 }
 
@@ -216,6 +220,7 @@ pub const SCRIPT_CONSTANTS: &[(&str, i32)] = &[
     ("IN_CMD_FLAGS", input_int::CMD_FLAGS as i32),
     ("IN_CONFIG_BLOCK", input_int::CONFIG_BLOCK as i32),
     ("IN_CONFIG_SEQ", input_int::CONFIG_SEQ as i32),
+    ("IN_HW_TIMESTAMP", input_int::HW_TIMESTAMP as i32),
     ("IN_TARGET", input_double::TARGET as i32),
     ("IN_FEEDFORWARD", input_double::FEEDFORWARD as i32),
     ("IN_WRENCH_BIAS", input_double::WRENCH_BIAS as i32),
@@ -346,7 +351,7 @@ mod tests {
 
     #[test]
     fn fixed_ints_never_overlap_config_ints() {
-        for r in input_int::FIXED {
+        for r in input_int::FIXED.chain([input_int::HW_TIMESTAMP]) {
             assert_ne!(r, input_int::CONFIG_BLOCK);
             assert_ne!(r, input_int::CONFIG_SEQ);
         }

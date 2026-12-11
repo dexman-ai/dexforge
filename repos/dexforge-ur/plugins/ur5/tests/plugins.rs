@@ -43,7 +43,7 @@ fn every_variant_loads_through_the_plugin_abi() {
 
         // Disconnected: unknown state, writes rejected.
         let mut state = vec![0.0; d.manifest().state_len()];
-        d.read_state(&mut state).unwrap();
+        assert_eq!(d.read_states(&mut state, 0.0).unwrap(), 1);
         assert!(CoreState::read_from(&state).unwrap().q[0].is_nan());
         let mut cmd = vec![0.0; d.manifest().command_len()];
         CoreCommand::IDLE.write_to(&mut cmd).unwrap();

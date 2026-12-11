@@ -2,10 +2,11 @@
 //! too). Built only with the `hardware` feature:
 //!
 //! ```text
-//! $env:UR_HOST = "192.168.1.10"; cargo ur-hardware [-- --nocapture] [filter]
+//! $env:UR_REAL = "192.168.1.10"; cargo ur-hardware [-- --nocapture] [filter]
 //! ```
 //!
-//! - `UR_HOST` is required (no default). `UR_MODEL`: `ur5` (UR5e), `ur3e`,
+//! - `UR_REAL` is required (no default). URSim tests use `UR_SIM`, so a
+//!   real arm's address is never picked up by `cargo ursim`. `UR_MODEL`: `ur5` (UR5e), `ur3e`,
 //!   `ur5_robotiq`; detected from the controller (Dashboard `get robot
 //!   model`) when unset, and refused when it does not match the controller.
 //!   `UR_HW_MIN_Z`: lowest TCP height above the base (m, default 0.10).
@@ -48,8 +49,8 @@ impl ArmDriver for Arm {
     fn disconnect(&mut self) -> Result<(), ArmError> {
         self.0.disconnect()
     }
-    fn read_state(&mut self, state: &mut [f64]) -> Result<(), ArmError> {
-        self.0.read_state(state)
+    fn read_states(&mut self, buffer: &mut [f64], deadline: f64) -> Result<usize, ArmError> {
+        self.0.read_states(buffer, deadline)
     }
     fn write_command(&mut self, cmd: &[f64]) -> Result<(), ArmError> {
         self.0.write_command(cmd)
@@ -74,10 +75,18 @@ impl ArmDriver for Arm {
 }
 
 fn host() -> String {
-    std::env::var("UR_HOST")
+    std::env::var("UR_REAL")
         .ok()
+        .map(|h| h.trim().to_owned())
         .filter(|h| !h.is_empty())
-        .expect("set UR_HOST to the controller's address (the hardware suite has no default)")
+        .unwrap_or_else(|| {
+            let renamed = if std::env::var_os("UR_HOST").is_some() {
+                " (UR_HOST was split into UR_REAL and UR_SIM)"
+            } else {
+                ""
+            };
+            panic!("set UR_REAL to the arm's address (the hardware suite has no default){renamed}")
+        })
 }
 
 /// The controller's arm (`get robot model`: `UR3`, `UR5`, …), if the

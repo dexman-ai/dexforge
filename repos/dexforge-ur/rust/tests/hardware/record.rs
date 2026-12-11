@@ -1,9 +1,9 @@
-//! Run a reference path, record command and state every 2 ms tick, save it
-//! as CSV and validate it from proprioception.
+//! Run a reference path, record command and state every tick (one per
+//! controller cycle, [`Rig`]), save it as CSV and validate it from
+//! proprioception.
 
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::time::Instant;
 
 use super::common::*;
 use super::plan::{CartPath, JointPath};
@@ -15,12 +15,15 @@ pub const SETTLE: f64 = 0.6;
 const MAX_LAG: f64 = 0.1;
 
 pub struct Row {
+    /// Controller time since the start ([`Rig::t`]).
     pub t: f64,
     pub cmd: CoreCommand,
     pub s: CoreState,
     /// `diag_link` with the state: stale controller cycles (no fresh
-    /// command), skipped RTDE samples, cycle overruns.
+    /// command), dropped RTDE samples, cycle overruns.
     pub link: [f64; 3],
+    /// Transport events of the cycle that wrote `cmd` ([`Rig::events`]).
+    pub events: Vec<[f64; 5]>,
 }
 
 /// Stream `f(t)` for `secs` and record every tick (the state is the one
@@ -35,22 +38,56 @@ pub fn track<D: ArmDriver>(
         let v = rig.aux("diag_link");
         core::array::from_fn(|k| v[k])
     };
-    rig.next = Instant::now();
-    rig.tick = 0;
-    let t0 = Instant::now();
-    let mut s = rig.state();
-    while t0.elapsed().as_secs_f64() < secs {
-        let t = t0.elapsed().as_secs_f64();
+    let mut s = rig.start();
+    rig.log = true;
+    rig.events.clear();
+    loop {
+        let t = rig.t(&s);
+        if t >= secs {
+            break;
+        }
         let cmd = f(t);
         rows.push(Row {
             t,
             cmd,
             s,
             link: link(rig),
+            events: Vec::new(),
         });
         s = rig.cycle(&cmd);
+        rows.last_mut().unwrap().events = core::mem::take(&mut rig.events);
     }
+    rig.log = false;
     rows
+}
+
+/// Controller cycles the loop skipped (no tick on that cycle's sample) and
+/// ticks that saw a sample it had already ticked on: both zero when the loop
+/// paces on the controller.
+fn missed_cycles(rows: &[Row]) -> (usize, usize) {
+    let (mut skipped, mut repeated) = (0, 0);
+    for w in rows.windows(2) {
+        let steps = ((w[1].s.hw_timestamp - w[0].s.hw_timestamp) / 0.002).round();
+        if steps < 1.0 {
+            repeated += 1;
+        } else {
+            skipped += steps as usize - 1;
+        }
+    }
+    (skipped, repeated)
+}
+
+/// Fails when more than 1 % of the controller cycles were skipped or any was
+/// ticked twice.
+fn paced(name: &str, rows: &[Row]) -> (usize, usize) {
+    let (skipped, repeated) = missed_cycles(rows);
+    assert_eq!(repeated, 0, "{name}: {repeated} ticks on a repeated sample");
+    assert!(
+        skipped * 100 <= rows.len(),
+        "{name}: {skipped} of {} controller cycles skipped",
+        rows.len() + skipped
+    );
+    (skipped, repeated)
 }
 
 /// Ticks whose state showed the controller running without a fresh command.
@@ -65,13 +102,31 @@ fn csv_dir() -> PathBuf {
 }
 
 /// `t`, status, measured q / qd / TCP pose / twist / wrench, commanded
-/// mode / q / qd / pose / twist.
+/// mode / q / qd / pose / twist; the transport events go to
+/// `<name>_events.csv` (`tick`, then [`Rig::events`]).
 pub fn save(name: &str, rows: &[Row]) -> PathBuf {
+    let path = csv_dir().join(format!("{name}_events.csv"));
+    let mut f = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
+    writeln!(f, "tick,kind,a,b,c,d").unwrap();
+    for (i, r) in rows.iter().enumerate() {
+        for e in &r.events {
+            writeln!(f, "{i},{},{},{},{},{}", e[0], e[1], e[2], e[3], e[4]).unwrap();
+        }
+    }
+    drop(f);
+
     let path = csv_dir().join(format!("{name}.csv"));
     let mut f = std::io::BufWriter::new(std::fs::File::create(&path).unwrap());
-    let mut head: Vec<String> = ["t", "host_timestamp", "fault", "override", "speed_scaling"]
-        .map(String::from)
-        .to_vec();
+    let mut head: Vec<String> = [
+        "t",
+        "receive_time",
+        "hw_timestamp",
+        "fault",
+        "override",
+        "speed_scaling",
+    ]
+    .map(String::from)
+    .to_vec();
     for (pre, n) in [
         ("q", 6),
         ("qd", 6),
@@ -86,13 +141,14 @@ pub fn save(name: &str, rows: &[Row]) -> PathBuf {
         head.extend((0..n).map(|k| format!("{pre}{k}")));
     }
     head.push("cmd_mode".into());
-    head.extend(["stale", "skipped", "overruns"].map(String::from));
+    head.extend(["stale", "dropped", "overruns"].map(String::from));
     writeln!(f, "{}", head.join(",")).unwrap();
     for r in rows {
         let (s, c) = (&r.s, &r.cmd);
         let mut v = vec![
             r.t,
-            s.host_timestamp,
+            s.receive_time,
+            s.hw_timestamp,
             s.fault_code,
             s.override_code,
             s.speed_scaling,
@@ -125,6 +181,9 @@ pub struct Tol {
     pub rot: f64,
     /// RMS velocity error (m/s or rad/s).
     pub vel_rms: f64,
+    /// Largest fitted latency (s): with feedforward the servo tracks within
+    /// a few cycles; pure position feedback lags by 1 / servo_gain.
+    pub lag: f64,
 }
 
 struct Fit {
@@ -188,14 +247,17 @@ pub fn validate_joint(name: &str, rows: &[Row], end: &CoreState, path: &JointPat
     let closure = max_abs(&core::array::from_fn::<f64, 6, _>(|k| end.q[k] - q0[k]));
     println!(
         "{name}: lag {:.0} ms, error max {:.5} rms {:.5} rad, velocity rms {vel:.4} rad/s, \
-         closure {closure:.5} rad, stale ticks {}\n  {}",
+         closure {closure:.5} rad, stale ticks {}, skipped cycles {}\n  {}",
         pos.lag * 1e3,
         pos.max,
         pos.rms,
         stale_ticks(rows),
+        missed_cycles(rows).0,
         csv.display()
     );
     assert_eq!(end.fault_code, 0.0, "{name}: fault after settling");
+    paced(name, rows);
+    assert!(pos.lag < tol.lag, "{name}: lag {:.0} ms", pos.lag * 1e3);
     assert!(pos.max < tol.max, "{name}: max error {:.5} rad", pos.max);
     assert!(closure < tol.closure, "{name}: closure {closure:.5} rad");
     assert!(vel < tol.vel_rms, "{name}: velocity rms {vel:.4} rad/s");
@@ -237,16 +299,19 @@ pub fn validate_cart(name: &str, rows: &[Row], end: &CoreState, path: &CartPath,
     let closure = dist3(&end.tcp_pose, &p0);
     println!(
         "{name}: lag {:.0} ms, error max {:.2} rms {:.2} mm, rotation max {rot:.4} rad, \
-         velocity rms {:.1} mm/s, closure {:.2} mm, stale ticks {}\n  {}",
+         velocity rms {:.1} mm/s, closure {:.2} mm, stale ticks {}, skipped cycles {}\n  {}",
         pos.lag * 1e3,
         pos.max * 1e3,
         pos.rms * 1e3,
         vel * 1e3,
         closure * 1e3,
         stale_ticks(rows),
+        missed_cycles(rows).0,
         csv.display()
     );
     assert_eq!(end.fault_code, 0.0, "{name}: fault after settling");
+    paced(name, rows);
+    assert!(pos.lag < tol.lag, "{name}: lag {:.0} ms", pos.lag * 1e3);
     assert!(
         pos.max < tol.max,
         "{name}: max error {:.2} mm",

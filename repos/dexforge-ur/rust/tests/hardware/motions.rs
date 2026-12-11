@@ -21,12 +21,14 @@ const JOINT: Tol = Tol {
     closure: 2e-3,
     rot: f64::INFINITY,
     vel_rms: 0.02,
+    lag: 0.03,
 };
 const CART: Tol = Tol {
     max: 3e-3,
     closure: 1.5e-3,
     rot: 0.01,
     vel_rms: 0.01,
+    lag: 0.03,
 };
 
 /// Horizontal unit vectors at the start TCP: radial (away from the base
@@ -210,21 +212,23 @@ fn hw_joint_vel() {
 
 // --- Cartesian modes -------------------------------------------------------------
 
+/// Pose with its twist as feedforward, as the kernel sends it (D5).
+fn pose_ff(p: &[f64; 7], tw: &[f64; 6]) -> CoreCommand {
+    CoreCommand {
+        target_twist: *tw,
+        ..cart_pose(*p)
+    }
+}
+
 #[test]
 fn hw_cartesian_pose() {
     let mut s = Session::open(None);
     let p0 = s.start.tcp_pose;
     for path in shapes(p0) {
-        cart_run(
-            &mut s,
-            &format!("pose_{}", path.name),
-            &path,
-            CART,
-            |p, _| cart_pose(*p),
-        );
+        cart_run(&mut s, &format!("pose_{}", path.name), &path, CART, pose_ff);
     }
     let rot = plan::rotation_z(p0, 0.3, 5.0);
-    cart_run(&mut s, "pose_rotation", &rot, CART, |p, _| cart_pose(*p));
+    cart_run(&mut s, "pose_rotation", &rot, CART, pose_ff);
 }
 
 #[test]
@@ -268,7 +272,10 @@ fn hw_cartesian_admittance() {
             &format!("admittance_{}", path.name),
             &path,
             tol,
-            |p, _| admittance(*p, gains(2000.0), NAN7, [0.0; 6]),
+            |p, tw| CoreCommand {
+                target_twist: *tw,
+                ..admittance(*p, gains(2000.0), NAN7, [0.0; 6])
+            },
         );
     }
 }

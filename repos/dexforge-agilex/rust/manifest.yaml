@@ -8,7 +8,7 @@
 # specification (the manifest does not parse until they are).
 
 driver: piper               # must equal Piper::NAME
-version: "0.4"
+version: "0.5"
 control_freq_hz: 500          # rate at which the controller expects commands
 control_modes: [joint_pos, joint_vel, joint_torque, cartesian_pose]
 realtime: true
@@ -16,6 +16,7 @@ realtime: true
 latency:
   state_staleness_cycles: 1
   command_dispatch_cycles: 1
+  timing: kernel_clock     # CAN: the arm acts on each frame on arrival
 
 limits:
   velocity: [5.0, 5.0, 5.0, 5.0, 5.0, 3.0]   # rad/s  (URDF <limit velocity>)

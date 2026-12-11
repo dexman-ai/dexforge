@@ -420,9 +420,10 @@ fn state_layout(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
 	macro_rules! sc { ($($f:ident),*) => { $( d.set_item(stringify!($f), (slot_scalar(base, v.$f()), 1usize))?; )* } }
 	arr!(q, qd, tcp_pose, tcp_twist, torques, wrench, io_analog_in);
 	sc!(
-		in_contact, io_digital_in, gripper_width, gripper_force, gripper_has_object, timestamp,
-		robot_mode, fault_code, native_reflex_fired, host_timestamp, cmd_timestamp_echo,
-		gripper_cmd_timestamp_echo, speed_scaling, override_code, wrench_valid
+		in_contact, io_digital_in, gripper_width, gripper_force, gripper_has_object, hw_timestamp,
+		robot_mode, fault_code, native_reflex_fired, receive_time, cmd_timestamp_echo,
+		gripper_cmd_timestamp_echo, speed_scaling, override_code, wrench_valid, timestamp,
+		timestamp_source
 	);
 	d.set_item("len", CoreState::LEN)?;
 	Ok(d)
@@ -445,7 +446,7 @@ fn command_layout(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
 	);
 	sc!(
 		control_mode, reflex_action_code, io_digital_out_mask, io_digital_out_state,
-		gripper_target_width, gripper_target_speed, gripper_max_force
+		gripper_target_width, gripper_target_speed, gripper_max_force, cmd_timestamp, hw_timestamp
 	);
 	d.set_item("len", CoreCommand::LEN)?;
 	Ok(d)

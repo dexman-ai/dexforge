@@ -1,4 +1,4 @@
-use dexforge_mock_core::{MockArm, MockDriver, MANIFEST};
+use dexforge_mock_core::{MockArm, MockDriver, MANIFEST, MAX_PENDING};
 use dexhal::math::{
     pose_to_xyz_quat, ActiveMode, Arm, ArmDriver, ArmError, ArmModel, CoreCommand, CoreState,
     IkKind, TolerancePolicy,
@@ -32,10 +32,23 @@ fn write(d: &mut MockDriver<MockArm, 6, 1>, cmd: &CoreCommand) {
     d.write_command(&buf).unwrap();
 }
 
+/// Drain every pending sample, oldest first.
+fn read_all(d: &mut MockDriver<MockArm, 6, 1>) -> Vec<CoreState> {
+    let len = d.manifest().state_len();
+    let mut buf = vec![0.0; 4 * len];
+    let mut out = Vec::new();
+    loop {
+        let n = d.read_states(&mut buf, 0.0).unwrap();
+        out.extend(buf.chunks_exact(len).take(n).map(|r| CoreState::read_from(r).unwrap()));
+        if n < 4 {
+            return out;
+        }
+    }
+}
+
+/// The newest pending sample.
 fn read(d: &mut MockDriver<MockArm, 6, 1>) -> CoreState {
-    let mut buf = vec![0.0; d.manifest().state_len()];
-    d.read_state(&mut buf).unwrap();
-    CoreState::read_from(&buf).unwrap()
+    *read_all(d).last().expect("a sample is pending")
 }
 
 #[test]
@@ -82,13 +95,78 @@ fn oldest_command_is_returned_in_fifo_order() {
 }
 
 #[test]
-fn read_does_not_consume_queue_entries() {
-    let mut d = driver();
-    for k in 1..=4 {
+fn batch_read_returns_every_sample_oldest_first() {
+    let mut d = zero_latency_driver();
+    for k in 1..=10 {
         write(&mut d, &command([k as f64; 6]));
     }
-    assert_eq!(read(&mut d).q[0], 1.0);
-    assert_eq!(read(&mut d).q[0], 1.0);
+    // The creation sample, then one per write; a 4-record buffer takes three
+    // calls and leaves nothing behind.
+    let q: Vec<f64> = read_all(&mut d).iter().map(|s| s.q[0]).collect();
+    assert_eq!(q, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]);
+    assert_eq!(d.pending_samples(), 0);
+    assert_eq!(d.dropped_samples(), 0);
+}
+
+#[test]
+fn records_beyond_the_buffer_stay_pending() {
+    let mut d = zero_latency_driver();
+    write(&mut d, &command([1.0; 6]));
+    write(&mut d, &command([2.0; 6]));
+    let mut one = vec![0.0; d.manifest().state_len()];
+    assert_eq!(d.read_states(&mut one, 0.0), Ok(1));
+    assert_eq!(CoreState::read_from(&one).unwrap().q[0], 0.0);
+    assert_eq!(d.pending_samples(), 2);
+    assert_eq!(read(&mut d).q[0], 2.0);
+}
+
+#[test]
+fn non_blocking_drain_of_an_empty_queue_returns_zero() {
+    let mut d = driver();
+    read_all(&mut d);
+    let mut buf = vec![7.0; d.manifest().state_len()];
+    assert_eq!(d.read_states(&mut buf, 0.0), Ok(0));
+    assert_eq!(d.read_states(&mut buf, -1.0), Ok(0));
+    assert!(buf.iter().all(|v| *v == 7.0), "an empty read writes nothing");
+}
+
+extern "C" fn test_clock() -> f64 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64() + 1.0
+}
+
+#[test]
+fn blocking_read_times_out_at_the_deadline() {
+    let mut d = driver().with_clock(test_clock);
+    read_all(&mut d);
+    let mut buf = vec![0.0; d.manifest().state_len()];
+    let start = test_clock();
+    assert_eq!(d.read_states(&mut buf, start + 0.02), Err(ArmError::Timeout));
+    assert!(test_clock() - start >= 0.019);
+    // A deadline already past does not block.
+    assert_eq!(d.read_states(&mut buf, start), Ok(0));
+
+    // A pending sample returns at once, stamped at the read.
+    write(&mut d, &command([1.0; 6]));
+    let before = test_clock();
+    assert_eq!(d.read_states(&mut buf, before + 10.0), Ok(1));
+    let s = CoreState::read_from(&buf).unwrap();
+    assert!(s.receive_time >= before && s.receive_time - before < 1.0);
+}
+
+#[test]
+fn overflow_drops_the_oldest_samples_and_counts_them() {
+    let mut d = zero_latency_driver();
+    for k in 1..=MAX_PENDING + 5 {
+        write(&mut d, &command([k as f64; 6]));
+    }
+    assert_eq!(d.dropped_samples(), 6);
+    let q: Vec<f64> = read_all(&mut d).iter().map(|s| s.q[0]).collect();
+    assert_eq!(q.len(), MAX_PENDING);
+    assert_eq!(q[0], 6.0);
+    assert_eq!(*q.last().unwrap(), (MAX_PENDING + 5) as f64);
 }
 
 #[test]
@@ -244,7 +322,7 @@ fn short_buffers_are_rejected() {
     let mut d = driver();
     let mut short_state = vec![0.0; CoreState::LEN - 1];
     assert_eq!(
-        d.read_state(&mut short_state),
+        d.read_states(&mut short_state, 0.0),
         Err(ArmError::BufferTooSmall)
     );
 

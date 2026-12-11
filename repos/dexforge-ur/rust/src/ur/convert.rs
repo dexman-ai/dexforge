@@ -60,6 +60,15 @@ pub fn timestamp_to_wire(t_s: f64) -> i32 {
     us.rem_euclid(TIMESTAMP_MODULUS) as i32
 }
 
+/// Controller time `t_s` (`hw_timestamp`, which UR reports to the ms) in ms,
+/// mod 2³¹ (WI-39); `0` when `t_s` is not finite.
+pub fn hw_timestamp_to_wire(t_s: f64) -> i32 {
+    if !t_s.is_finite() {
+        return 0;
+    }
+    (floor(t_s * 1e3 + 0.5) as i64).rem_euclid(TIMESTAMP_MODULUS) as i32
+}
+
 /// Wrap-safe difference `a − b` of two wire timestamps, in µs (the script
 /// rule `d = a − b; if d < 0: d += 2³¹`).
 pub fn wire_diff(a: i32, b: i32) -> i64 {
@@ -229,6 +238,19 @@ mod tests {
         let b = timestamp_to_wire(wrap - 0.001);
         assert_eq!(wire_diff(a, b), 2000);
         assert_eq!(wire_diff(b, b), 0);
+    }
+
+    #[test]
+    fn hw_timestamp_wire_encoding_wraps() {
+        assert_eq!(hw_timestamp_to_wire(23648.812), 23_648_812);
+        assert_eq!(hw_timestamp_to_wire(f64::NAN), 0);
+        let wrap = TIMESTAMP_MODULUS as f64 * 1e-3;
+        let (a, b) = (
+            hw_timestamp_to_wire(wrap + 0.004),
+            hw_timestamp_to_wire(wrap - 0.006),
+        );
+        assert_eq!(a, 4);
+        assert_eq!(wire_diff(a, b), 10);
     }
 
     #[test]

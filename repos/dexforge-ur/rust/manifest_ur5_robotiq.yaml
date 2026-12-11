@@ -6,7 +6,7 @@
 # dexhal keys.
 
 driver: ur5               # must equal Ur5::NAME
-version: "0.4"
+version: "0.5"
 control_freq_hz: 500          # kernel rate; below ur.controller_freq_hz selects waypoint mode (D1)
 control_modes: [joint_pos, joint_vel, cartesian_pose, cartesian_twist, cartesian_wrench]
 realtime: true
@@ -15,6 +15,7 @@ latency:
   state_staleness_cycles: 1
   command_dispatch_cycles: 2
   hardware_watchdog_ms: 500   # urcontrol.script stops on a stale cmd_timestamp
+  timing: state_paced         # the script samples the input registers on its fixed cycle
 
 limits:
   velocity: [3.141592653589793, 3.141592653589793, 3.141592653589793, 3.141592653589793, 3.141592653589793, 3.141592653589793]   # rad/s  (UR5e datasheet, 180 deg/s)
@@ -49,12 +50,12 @@ gripper:
   max_width: 0.085
   max_force: 235.0
 
-# host_timestamp, cmd_timestamp_echo, gripper_cmd_timestamp_echo,
+# receive_time, cmd_timestamp_echo, gripper_cmd_timestamp_echo,
 # speed_scaling, override_code and wrench_valid are CoreState fields.
 aux:
   - name: diag_override       # applied cmd type, override steps
     count: 2
-  - name: diag_link           # stale cycles, skipped RTDE samples, cycle overruns
+  - name: diag_link           # stale cycles, dropped RTDE samples, cycle overruns
     count: 3
   - name: diag_executed_cmd
     count: 6

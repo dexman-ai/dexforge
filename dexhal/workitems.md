@@ -667,7 +667,7 @@ Each item below originates from the gap analysis in `c:\code\dexzero\workitems.m
       (URSim-verified); sim bindings expose them. dexzero adoption is
       dexzero item 53.
 
-63. Open: **[dexhal] [driver] [dexzero] Contract 0.5: timestamp naming, command stamp and clock mapping.**
+63. Done: **[dexhal] [driver] [dexzero] Contract 0.5: timestamp naming, command stamp and clock mapping.**
     Thin drivers (no background reader threads; the kernel owns timing) read
     samples in batches, so arrival time is no longer a usable sample time, and
     `host_timestamp` is confusing for a dexzero client. The hardware clock is
@@ -734,8 +734,20 @@ Each item below originates from the gap analysis in `c:\code\dexzero\workitems.m
       monotonic. URSim: the rate estimate matches the measured ratio and
       `timestamp − receive_time` stays within the round trip. Wire round trip
       and the echo of `cmd_timestamp` through the mock and UR drivers.
+    - **Status.** Done: wire layout and `timestamp_source` constants,
+      `CONTRACT_VERSION` 0.5.0 and manifests, `math::clock_sync::ClockSync`
+      (lower-hull fit, re-seed, slewed monotonic output, `stamp_state`;
+      7 synthetic tests, below 50 µs at 50 ppm and below 200 µs at 4 % slow
+      and for batched reads), mock and UR renames with `cmd_timestamp`
+      forwarded and echoed (mock test, URSim check), sim bindings, and the
+      dexzero kernel (estimator after every read, $K$-deep alignment on
+      `hw_timestamp`, command stamps), `sim` and `twin.py`. Deferred: the
+      client-facing exposure (IPC, Python, MCAP) is dexzero items 53 and 54,
+      which keep client time on kernel time for now; the URSim rate check
+      runs with item 64; the UR controller-clock waypoint scheduling (using
+      `CoreCommand::hw_timestamp`) is done in `dexforge-ur` WI-39.
 
-64. Open: **[dexhal] [driver] [dexzero] Thin drivers: no driver threads, lossless batch reads, kernel-owned timing.**
+64. Done: **[dexhal] [driver] [dexzero] Thin drivers: no driver threads, lossless batch reads, kernel-owned timing.**
     Applies to every arm. A driver is transport I/O only; dexzero owns timing
     and clocks. Motivated by the UR hardware runs: a free-running kernel timer
     beats against the controller's 500 Hz cycle (doubled and missed command
@@ -816,3 +828,15 @@ Each item below originates from the gap analysis in `c:\code\dexzero\workitems.m
       - Hardware (UR3e, `cargo ur-hardware`): under `state_paced`, the dense
         joint wave has no doubled or missed command cycles and no ~60 Hz
         chatter (`joint_pos_wave` velocity rms back to ~0.006 rad/s).
+    - **Status.** `ArmDriver::read_states(buffer, deadline) -> usize`,
+      `ArmError::Timeout`, manifest `latency.timing` (`Timing::KernelClock` /
+      `StatePaced`) and `latency.max_batch` (default 8); plugin ABI 6 (the
+      contract stays 0.4.0). Mock, scaffolds, codegen templates, Python sim
+      driver and teleop read in batches. `dexforge-ur`: thread-free RTDE
+      client (4 MB `SO_RCVBUF`, `TCP_NODELAY`, handshakes polled in
+      `connect`), `state_paced` in every manifest, dropped samples in
+      `diag_link[1]`. dexzero: the executor ingests every record of a batch
+      (first fault and last reflex latched), `state_paced` arms tick on
+      controller time (`paced_tick`), and the sim is always `kernel_clock`
+      (it advances only on `write_command`). Pending: the URSim 60 s
+      no-drop run and the UR3e hardware rerun.

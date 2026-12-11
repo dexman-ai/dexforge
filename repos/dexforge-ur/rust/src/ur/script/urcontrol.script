@@ -200,36 +200,43 @@ def ur_servoj(target, ff, joint_speed, joint_accel, accel, lin):
   ur_move(accel, scale_to_limits(vel, joint_speed))
 #ur:end
 
-## Cartesian servo with twist feedforward (D3): qnear = q, joint wrap, blend
-## weight <= 1, rotation speed limited independently of translation.
+## Cartesian servo with twist feedforward (D3, D5): the step is the
+## feedforward displacement added to a correction from the actual pose towards
+## the target (blend weight <= 1). Only the correction is blended, so an error
+## in one component never scales the other's feedforward; translation and
+## rotation speed are limited independently. qnear = q, joint wrap.
 ## Returns False when the step is unreachable (ik_move)
 def ur_servol(target, ff, lim, joint_speed, accel):
   q = get_actual_joint_positions()
   current = get_actual_tcp_pose()
-  goal = pose_add(p[ff[0] * TIME_SLICE, ff[1] * TIME_SLICE, ff[2] * TIME_SLICE, ff[3] * TIME_SLICE, ff[4] * TIME_SLICE, ff[5] * TIME_SLICE], target)
-  dist = point_dist(current, goal)
-  rel = pose_trans(pose_inv(current), goal)
+  dist = point_dist(current, target)
+  rel = pose_trans(pose_inv(current), target)
   angle = norm([rel[3], rel[4], rel[5]])
   w = 1.0
   if dist > 0.000001:
-    s = norm(slice3(ff, 0)) + servo_corr(dist, lim[1])
-    if s > lim[0]:
-      s = lim[0]
+    s = servo_corr(dist, lim[1])
+    room = lim[0] - norm(slice3(ff, 0))
+    if s > room:
+      s = room
     #ur:end
     if s * TIME_SLICE / dist < w:
       w = s * TIME_SLICE / dist
     #ur:end
   #ur:end
   if angle > 0.000001:
-    s = norm(slice3(ff, 3)) + servo_corr(angle, lim[3])
-    if s > lim[2]:
-      s = lim[2]
+    s = servo_corr(angle, lim[3])
+    room = lim[2] - norm(slice3(ff, 3))
+    if s > room:
+      s = room
     #ur:end
     if s * TIME_SLICE / angle < w:
       w = s * TIME_SLICE / angle
     #ur:end
   #ur:end
-  waypoint = interpolate_pose(current, goal, w)
+  if w < 0:
+    w = 0.0
+  #ur:end
+  waypoint = pose_add(p[ff[0] * TIME_SLICE, ff[1] * TIME_SLICE, ff[2] * TIME_SLICE, ff[3] * TIME_SLICE, ff[4] * TIME_SLICE, ff[5] * TIME_SLICE], interpolate_pose(current, target, w))
   return ik_move(waypoint, q, joint_speed, accel)
 #ur:end
 
@@ -301,7 +308,7 @@ def ur_start():
   wp_start = 0.0
   wp_end = 0.0
   wp_dur = WAYPOINT_PERIOD
-  wp_ts = 0
+  wp_hw = 0
   wp_origin = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
   wp_x1 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
   wp_v0 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
@@ -440,21 +447,23 @@ def ur_start():
       #ur:end
     elif WAYPOINT_PERIOD > 0 and interpolated(cmd_type):
       # waypoint mode (D1): a new waypoint starts a segment from the current
-      # interpolated point to it; its end is scheduled from cmd_timestamp
-      # differences, so the reference lags by one waypoint period
+      # interpolated point to it; its end advances by the hw_timestamp gap
+      # (controller clock, WI-39), so the reference lags by one waypoint
+      # period and host-side jitter in the arrival time only moves the start
       if fresh:
+        hw = read_input_integer_register(IN_HW_TIMESTAMP)
         wp_in = read_in_float6(IN_TARGET)
         wp_cart = cmd_type != CMD_SERVO_J
         if wp_valid and cmd_type == motion_type:
           wp_t = wp_clock - wp_start
           wp_origin = wp_point(hermite_x(wp_x1, wp_v0, wp_v1, wp_dur, wp_t), wp_origin, wp_cart)
           wp_v0 = hermite_v(wp_x1, wp_v0, wp_v1, wp_dur, wp_t)
-          # cmd_timestamp is in us modulo 2^31 (an int literal cannot hold 2^31)
-          gap = (ts - wp_ts) * 0.000001
+          # hw_timestamp is in ms modulo 2^31 (an int literal cannot hold 2^31)
+          gap = hw - wp_hw
           if gap < 0:
-            gap = gap + 2147.483648
+            gap = gap + 2147483648.0
           #ur:end
-          wp_end = wp_end + gap
+          wp_end = wp_end + gap * 0.001
         else:
           if wp_cart:
             wp_origin = vec(get_actual_tcp_pose())
@@ -464,11 +473,7 @@ def ur_start():
           wp_v0 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
           wp_end = wp_clock + WAYPOINT_PERIOD
         #ur:end
-        # drift correction: pull the lead back towards one period, so a
-        # host/controller clock-rate mismatch neither grows the latency nor
-        # pins it at the clamp below (where each clock slip becomes a jump)
-        wp_span = wp_end - wp_clock
-        wp_dur = wp_span + WAYPOINT_DRIFT_GAIN * (WAYPOINT_PERIOD - wp_span)
+        wp_dur = wp_end - wp_clock
         if wp_dur < TIME_SLICE:
           wp_dur = TIME_SLICE
         elif wp_dur > 2 * WAYPOINT_PERIOD:
@@ -478,12 +483,7 @@ def ur_start():
         wp_start = wp_clock
         wp_x1 = wp_delta(wp_in, wp_origin, wp_cart)
         wp_v1 = read_in_float6(IN_FEEDFORWARD)
-        # the segment covers wp_span of host time in wp_dur: express the end
-        # velocity on the controller clock, consistent with x1
-        if wp_span > TIME_SLICE and wp_span < 2 * WAYPOINT_PERIOD:
-          wp_v1 = wp_v1 * (wp_span / wp_dur)
-        #ur:end
-        wp_ts = ts
+        wp_hw = hw
         wp_valid = True
       #ur:end
       motion_type = cmd_type

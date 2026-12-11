@@ -68,12 +68,11 @@ pub fn constants(p: &ScriptParams) -> String {
     }
     let v = &p.vendor;
     let b = |x: bool| if x { "True" } else { "False" };
-    let floats: [(&str, f64); 12] = [
+    let floats: [(&str, f64); 11] = [
         ("TIME_SLICE", p.time_slice),
         ("WAYPOINT_PERIOD", p.waypoint_period),
         ("STANDSTILL_EPS", v.standstill_eps),
         ("SERVO_GAIN", v.servo_gain),
-        ("WAYPOINT_DRIFT_GAIN", v.waypoint_drift_gain),
         ("DEFAULT_FILTER_TAU", v.native_filter_tau),
         ("DEFAULT_CONTACT_FORCE", v.contact_force),
         ("DEFAULT_CONTACT_TORQUE", v.contact_torque),
@@ -314,7 +313,7 @@ pub fn referenced_constants(src: &str) -> std::vec::Vec<&str> {
     out
 }
 
-const _: () = assert!(registers::CONTRACT_VERSION == 2);
+const _: () = assert!(registers::CONTRACT_VERSION == 3);
 
 #[cfg(test)]
 mod tests {

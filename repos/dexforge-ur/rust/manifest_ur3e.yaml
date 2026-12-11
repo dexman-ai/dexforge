@@ -6,7 +6,7 @@
 # dexhal keys.
 
 driver: ur3e               # must equal Ur3e::NAME
-version: "0.4"
+version: "0.5"
 control_freq_hz: 500          # kernel rate; below ur.controller_freq_hz selects waypoint mode (D1)
 control_modes: [joint_pos, joint_vel, cartesian_pose, cartesian_twist, cartesian_wrench]
 realtime: true
@@ -15,6 +15,7 @@ latency:
   state_staleness_cycles: 1
   command_dispatch_cycles: 2
   hardware_watchdog_ms: 500   # urcontrol.script stops on a stale cmd_timestamp
+  timing: state_paced         # the script samples the input registers on its fixed cycle
 
 limits:
   velocity: [3.141592653589793, 3.141592653589793, 3.141592653589793, 6.283185307179586, 6.283185307179586, 6.283185307179586]   # rad/s  (URDF <limit velocity>)
@@ -45,12 +46,12 @@ native:
   realtime_mode_switch: true
   nullspace_posture: false
 
-# host_timestamp, cmd_timestamp_echo, gripper_cmd_timestamp_echo,
+# receive_time, cmd_timestamp_echo, gripper_cmd_timestamp_echo,
 # speed_scaling, override_code and wrench_valid are CoreState fields.
 aux:
   - name: diag_override       # applied cmd type, override steps
     count: 2
-  - name: diag_link           # stale cycles, skipped RTDE samples, cycle overruns
+  - name: diag_link           # stale cycles, dropped RTDE samples, cycle overruns
     count: 3
   - name: diag_executed_cmd
     count: 6
@@ -76,3 +77,4 @@ ur:
   safety_torque: 50.0         # N*m
   standstill_eps: 0.001       # rad/s
   disconnect_power_off: false
+  servo_gain: 5

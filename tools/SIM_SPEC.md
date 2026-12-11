@@ -21,7 +21,7 @@ it talks to MuJoCo instead.
 
 ```
 client / dexhal consumer
-        |  write_command(buf) / read_state(buf)      <- dexhal ArmDriver contract
+        |  write_command(buf) / read_states(buf)     <- dexhal ArmDriver contract
         v
 SimDriver   (Python, standalone)                     <- this component
    |  math: fk / ik / jacobian / gravity / mass / coriolis
@@ -47,7 +47,7 @@ Mirrors `dexhal::math::ArmDriver`:
 | `manifest()` | Arm manifest (`repos/dexforge-<oem>/rust/manifest.yaml`): DOF, control modes, rate, limits |
 | `connect()` / `disconnect()` | Load / release the MuJoCo model |
 | `write_command(buf)` | Accept a flat `f64` buffer laid out as `CoreCommand` (`MAX_DOF = 8` slots per joint array); unset fields are NaN |
-| `read_state(buf)` | Fill a flat `f64` buffer laid out as `CoreState` (`q`, `qd`, `torques`, `tcp_pose`, ...) |
+| `read_states(buf)` | Write one record (returns 1) of a flat `f64` buffer laid out as `CoreState` (`q`, `qd`, `torques`, `tcp_pose`, ...) |
 | `arm()` | The host model: generated `fk`, `ik`, `jacobian`, `gravity`, `mass_matrix`, `coriolis` |
 
 Buffer offsets must come from the contract (exposed by the bindings), not be
@@ -107,7 +107,7 @@ Per control cycle (manifest `control_freq_hz`, 500 Hz for UR5):
   `control_freq_hz` and substeps MuJoCo inside each cycle (for example 2 ms
   cycle, 1 ms physics step).
 - `write_command` only latches the latest command (as a real driver does) and
-  `read_state` returns the most recent completed cycle's state. Neither call
+  `read_states` returns the most recent completed cycle's state. Neither call
   steps physics.
 - Real-time pacing is optional (`--realtime`, default on with the viewer). Tests
   run with pacing off, or step explicitly, so they run faster than real time.
@@ -145,7 +145,7 @@ python   tools/sim.py --arm ur5 --no-demo    # arm just holds against gravity
 ```
 
 `sim.py` starts a `SimDriver` and a demo client that talks to it only through
-the contract buffers (`write_command` / `read_state`): joint waypoints, then
+the contract buffers (`write_command` / `read_states`): joint waypoints, then
 cartesian poses solved by the generated IK. The existing `tools/visualize_ik.py`
 remains the kinematics-only viewer.
 

@@ -171,9 +171,9 @@ struct OutIdx {
     double0: usize,
 }
 
-const N_IN_INT: usize = 10;
+const N_IN_INT: usize = input_int::HW_TIMESTAMP - reg::FIRST + 1;
 const N_IN_DOUBLE: usize = input_double::COUNT;
-/// Flat input layout: ints 24–33, doubles 24–47, then the I/O fields.
+/// Flat input layout: ints 24–34, doubles 24–47, then the I/O fields.
 const IN_STD_MASK: usize = N_IN_INT + N_IN_DOUBLE;
 const IN_STD_VALUE: usize = IN_STD_MASK + 1;
 const IN_CONF_MASK: usize = IN_STD_MASK + 2;
@@ -261,14 +261,24 @@ struct Link {
     out: OutIdx,
     /// Input recipe values of the last packet.
     values: [f64; IN_SLOTS],
+    /// Last decoded output sample (recipe order).
     sample: Vec<f64>,
-    sample_seq: u64,
-    /// Host-clock receive time of `sample` (`NAN` before the first).
+    /// Receive time of `sample` (`NAN` before the first).
     sample_at: f64,
-    skipped: u64,
+    /// RTDE output period (s), for gap counting.
+    period: f64,
+    /// Controller timestamp of the previous sample.
+    last_hw: f64,
+    /// Output samples the controller sent that never arrived (timestamp gaps).
+    dropped: u64,
     clock: HostClock,
     last_us: i64,
-    /// Wire stamp → host-clock send time (s), for the echo.
+    /// `CoreCommand::cmd_timestamp` for the next send; `NAN` stamps the clock.
+    next_cmd_time: f64,
+    /// `CoreCommand::hw_timestamp` for the next send; `NAN` = the newest
+    /// sample's.
+    next_hw_timestamp: f64,
+    /// Wire stamp → `cmd_timestamp` (s), for the echo.
     ring: [(i32, f64); 512],
     ring_pos: usize,
     config_seq: i32,
@@ -297,22 +307,33 @@ impl Link {
         core::array::from_fn(|k| self.sample[offset + k])
     }
 
-    /// Stamp the input values with the host-clock send time, in µs on the
-    /// wire (modulo 2³¹; strictly increasing within a session).
+    /// Stamp the input values with the command's `cmd_timestamp`, or the
+    /// host-clock send time when it has none, in µs on the wire (modulo 2³¹;
+    /// strictly increasing within a session), and its `hw_timestamp` (or
+    /// the newest sample's) in ms. The echo returns the
+    /// unrounded stamp.
     fn stamp(&mut self) {
-        let mut us = libm::floor((self.clock)() * 1e6) as i64;
+        let mut t = core::mem::replace(&mut self.next_cmd_time, f64::NAN);
+        if !t.is_finite() {
+            t = (self.clock)();
+        }
+        let mut us = libm::floor(t * 1e6) as i64;
         if us <= self.last_us {
             us = self.last_us + 1;
         }
         self.last_us = us;
-        let t = us as f64 * 1e-6;
-        let wire = convert::timestamp_to_wire(t);
+        let wire = convert::timestamp_to_wire(us as f64 * 1e-6);
         self.values[ii(input_int::CMD_TIMESTAMP)] = wire as f64;
         self.ring[self.ring_pos] = (wire, t);
         self.ring_pos = (self.ring_pos + 1) % self.ring.len();
+        let mut hw = core::mem::replace(&mut self.next_hw_timestamp, f64::NAN);
+        if !hw.is_finite() {
+            hw = self.last_hw;
+        }
+        self.values[ii(input_int::HW_TIMESTAMP)] = convert::hw_timestamp_to_wire(hw) as f64;
     }
 
-    /// Host-clock send time (s) of the command whose stamp is `wire`.
+    /// `cmd_timestamp` (s) of the command whose stamp is `wire`.
     fn echo_time(&self, wire: i32) -> f64 {
         self.ring
             .iter()
@@ -325,22 +346,37 @@ impl Link {
         self.rtde.send(&self.values).map_err(rtde_fault)
     }
 
-    fn refresh(&mut self) -> Result<(), ArmError> {
-        let (seq, at, skipped) = self
+    /// Decode the oldest unread sample into `sample`: without waiting
+    /// (`deadline` `None`) or blocking until `deadline`. `false`: none.
+    fn poll(&mut self, deadline: Option<Instant>) -> Result<bool, ArmError> {
+        let Some(at) = self
             .rtde
-            .take_latest(&mut self.sample)
-            .map_err(rtde_fault)?;
-        self.sample_seq = seq;
+            .recv(&mut self.sample, deadline)
+            .map_err(rtde_fault)?
+        else {
+            return Ok(false);
+        };
         self.sample_at = at;
-        self.skipped = skipped;
+        let hw = self.v(self.out.timestamp, 0);
+        let gap = hw - self.last_hw;
+        if gap > 1.5 * self.period {
+            self.dropped += (gap / self.period).round() as u64 - 1;
+        }
+        self.last_hw = hw;
+        Ok(true)
+    }
+
+    /// Drain every unread sample, keeping the newest.
+    fn refresh(&mut self) -> Result<(), ArmError> {
+        while self.poll(None)? {}
         Ok(())
     }
 
-    /// Wait for the next sample and refresh.
+    /// Wait for at least one new sample, then drain to the newest.
     fn next_sample(&mut self, timeout: Duration) -> Result<(), ArmError> {
-        self.rtde
-            .wait_newer(self.sample_seq, timeout)
-            .map_err(rtde_fault)?;
+        if !self.poll(Some(Instant::now() + timeout))? {
+            return Err(ArmError::Fault("no RTDE sample within the timeout"));
+        }
         self.refresh()
     }
 
@@ -440,7 +476,8 @@ impl<V: UrVariant<MAX>, const MAX: usize> UrDriver<V, MAX> {
     /// Build the driver; nothing is connected until [`ArmDriver::connect`].
     /// `clock` is the host's [`HostClock`] (`dexhal_plugin::perf_counter`
     /// unless the host supplies another): every host-side time —
-    /// `host_timestamp`, the command stamps and their echoes — is on it.
+    /// `receive_time` and the command stamps the driver makes itself when a
+    /// command has no `cmd_timestamp` — is on it.
     pub fn new(options: UrOptions, clock: HostClock) -> Result<Self, InitError> {
         let (mut manifest, mut vendor) = Self::parse_manifest()?;
         vendor.test_injection |= options.test_injection;
@@ -797,6 +834,7 @@ impl<V: UrVariant<MAX>, const MAX: usize> UrDriver<V, MAX> {
             }
         };
         let o = &rtde.output;
+        let out_slots = o.slots;
         let idx = |n: &str| {
             o.offset(n)
                 .ok_or(ArmError::Fault("RTDE output recipe mismatch"))
@@ -837,12 +875,15 @@ impl<V: UrVariant<MAX>, const MAX: usize> UrDriver<V, MAX> {
             rtde,
             out,
             values,
-            sample: Vec::new(),
-            sample_seq: 0,
+            sample: std::vec![f64::NAN; out_slots],
             sample_at: f64::NAN,
-            skipped: 0,
+            period: 1.0 / freq,
+            last_hw: f64::NAN,
+            dropped: 0,
             clock: self.clock,
             last_us: 0,
+            next_cmd_time: f64::NAN,
+            next_hw_timestamp: f64::NAN,
             ring: [(i32::MIN, f64::NAN); 512],
             ring_pos: 0,
             config_seq: 0,
@@ -953,7 +994,7 @@ impl<V: UrVariant<MAX>, const MAX: usize> UrDriver<V, MAX> {
             "diag_link",
             &[
                 i(output_int::STALE_COUNT),
-                link.skipped as f64,
+                link.dropped as f64,
                 if overruns < 0 {
                     f64::NAN
                 } else {
@@ -987,6 +1028,55 @@ impl<V: UrVariant<MAX>, const MAX: usize> UrDriver<V, MAX> {
                 i(output_int::CMD_FLAGS_ECHO),
             ],
         );
+    }
+
+    /// The state record of `link`'s current sample.
+    fn fill_record(&self, link: &Link, state_buffer: &mut [f64]) -> Result<(), ArmError> {
+        let mut s = CoreState::UNKNOWN;
+        let o = link.out;
+        for k in 0..DOF {
+            s.q[k] = link.v(o.q, k);
+            s.qd[k] = link.v(o.qd, k);
+        }
+        s.tcp_pose = convert::ur_to_pose7(&link.arr6(o.tcp_pose));
+        s.tcp_twist = link.arr6(o.tcp_speed);
+        s.wrench = link.arr6(o.tcp_force);
+        s.in_contact = if link.d(output_double::CONTACT_DURATION) > 0.0 {
+            1.0
+        } else {
+            0.0
+        };
+        s.io_digital_in = link.v(o.digital_in, 0);
+        s.io_analog_in = [
+            link.v(o.analog_in0, 0),
+            link.v(o.analog_in1, 0),
+            f64::NAN,
+            f64::NAN,
+        ];
+        if let Some(scale) = link.scale {
+            s.gripper_width = scale.counts_to_width(link.i(output_int::GRIPPER_ACTUAL));
+            s.gripper_has_object = link.i(output_int::GRIPPER_OBJECT) as f64;
+        }
+        s.hw_timestamp = link.v(o.timestamp, 0);
+        s.robot_mode = link.v(o.robot_mode, 0);
+        s.fault_code = self.fault_code(link);
+        s.native_reflex_fired = link.i(output_int::REFLEX_FIRED) as f64;
+        s.receive_time = link.sample_at;
+        s.cmd_timestamp_echo = link.echo_time(link.i(output_int::CMD_TIMESTAMP_ECHO));
+        if self.has_gripper() {
+            s.gripper_cmd_timestamp_echo =
+                link.echo_time(link.i(output_int::GRIPPER_CMD_TIMESTAMP_ECHO));
+        }
+        s.speed_scaling = link.v(o.speed_scaling, 0);
+        s.override_code = link.i(output_int::OVERRIDE_TYPE) as f64;
+        s.wrench_valid = if link.i(output_int::FLAGS) & 1 != 0 {
+            0.0
+        } else {
+            1.0
+        };
+        s.write_to(state_buffer)?;
+        self.write_aux(link, &mut state_buffer[CoreState::LEN..]);
+        Ok(())
     }
 
     fn fault_code(&self, link: &Link) -> f64 {
@@ -1060,64 +1150,37 @@ impl<V: UrVariant<MAX>, const MAX: usize> ArmDriver for UrDriver<V, MAX> {
         stop.and(unload)
     }
 
-    fn read_state(&mut self, state_buffer: &mut [f64]) -> Result<(), ArmError> {
-        if state_buffer.len() < self.manifest.state_len() {
+    /// One state record per RTDE output packet, oldest first (C5). Blocks
+    /// for the first only when `deadline` is ahead of the clock.
+    fn read_states(&mut self, buffer: &mut [f64], deadline: f64) -> Result<usize, ArmError> {
+        let len = self.manifest.state_len();
+        let capacity = buffer.len() / len.max(1);
+        if capacity == 0 {
             return Err(ArmError::BufferTooSmall);
         }
-        let Some(link) = self.link.as_mut() else {
-            CoreState::UNKNOWN.write_to(state_buffer)?;
-            return Ok(());
-        };
-        link.refresh()?;
-        let link = self
-            .link
-            .as_ref()
-            .ok_or(ArmError::Fault("UR driver is not connected"))?;
-        let mut s = CoreState::UNKNOWN;
-        let o = link.out;
-        for k in 0..DOF {
-            s.q[k] = link.v(o.q, k);
-            s.qd[k] = link.v(o.qd, k);
+        if self.link.is_none() {
+            CoreState::UNKNOWN.write_to(&mut buffer[..len])?;
+            return Ok(1);
         }
-        s.tcp_pose = convert::ur_to_pose7(&link.arr6(o.tcp_pose));
-        s.tcp_twist = link.arr6(o.tcp_speed);
-        s.wrench = link.arr6(o.tcp_force);
-        s.in_contact = if link.d(output_double::CONTACT_DURATION) > 0.0 {
-            1.0
-        } else {
-            0.0
-        };
-        s.io_digital_in = link.v(o.digital_in, 0);
-        s.io_analog_in = [
-            link.v(o.analog_in0, 0),
-            link.v(o.analog_in1, 0),
-            f64::NAN,
-            f64::NAN,
-        ];
-        if let Some(scale) = link.scale {
-            s.gripper_width = scale.counts_to_width(link.i(output_int::GRIPPER_ACTUAL));
-            s.gripper_has_object = link.i(output_int::GRIPPER_OBJECT) as f64;
+        let wait = deadline - (self.clock)();
+        let mut first = (wait > 0.0).then(|| Instant::now() + Duration::from_secs_f64(wait));
+        let blocking = first.is_some();
+        let mut n = 0;
+        while n < capacity {
+            if !self.link()?.poll(first.take())? {
+                break;
+            }
+            let link = self
+                .link
+                .as_ref()
+                .ok_or(ArmError::Fault("UR driver is not connected"))?;
+            self.fill_record(link, &mut buffer[n * len..(n + 1) * len])?;
+            n += 1;
         }
-        s.timestamp = link.v(o.timestamp, 0);
-        s.robot_mode = link.v(o.robot_mode, 0);
-        s.fault_code = self.fault_code(link);
-        s.native_reflex_fired = link.i(output_int::REFLEX_FIRED) as f64;
-        s.host_timestamp = link.sample_at;
-        s.cmd_timestamp_echo = link.echo_time(link.i(output_int::CMD_TIMESTAMP_ECHO));
-        if self.has_gripper() {
-            s.gripper_cmd_timestamp_echo =
-                link.echo_time(link.i(output_int::GRIPPER_CMD_TIMESTAMP_ECHO));
+        if n == 0 && blocking {
+            return Err(ArmError::Timeout);
         }
-        s.speed_scaling = link.v(o.speed_scaling, 0);
-        s.override_code = link.i(output_int::OVERRIDE_TYPE) as f64;
-        s.wrench_valid = if link.i(output_int::FLAGS) & 1 != 0 {
-            0.0
-        } else {
-            1.0
-        };
-        s.write_to(state_buffer)?;
-        self.write_aux(link, &mut state_buffer[CoreState::LEN..]);
-        Ok(())
+        Ok(n)
     }
 
     fn write_command(&mut self, cmd_buffer: &[f64]) -> Result<(), ArmError> {
@@ -1180,8 +1243,11 @@ impl<V: UrVariant<MAX>, const MAX: usize> ArmDriver for UrDriver<V, MAX> {
             _ => return Err(ArmError::NotSupported),
         };
 
+        // Config acks are checked against the last sample `read_states`
+        // delivered; nothing is read here.
         let link = self.link()?;
-        link.refresh()?;
+        link.next_cmd_time = cmd.cmd_timestamp;
+        link.next_hw_timestamp = cmd.hw_timestamp;
 
         // Fixed ints (every packet).
         link.values[ii(input_int::REFLEX_ACTION)] =
@@ -1506,6 +1572,10 @@ mod tests {
         assert_eq!(
             input_names()[ii(input_int::CONFIG_SEQ)],
             "input_int_register_33"
+        );
+        assert_eq!(
+            input_names()[ii(input_int::HW_TIMESTAMP)],
+            "input_int_register_34"
         );
         assert_eq!(
             input_names()[id(input_double::REFLEX_THRESHOLD)],

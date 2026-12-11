@@ -3,7 +3,7 @@
 
 Starts a ``SimDriver`` (generated IK / FK / gravity / mass matrix; MuJoCo for the
 physics) and a small demo *client* that talks to it only through the contract
-buffers (``write_command`` / ``read_state``), exactly as a real client would:
+buffers (``write_command`` / ``read_states``), exactly as a real client would:
 joint-position waypoints, then cartesian poses solved by the generated IK.
 
     mjpython tools/sim.py --arm ur5              # viewer (macOS needs mjpython)
@@ -42,7 +42,7 @@ class Client:
         self._buf = np.full(drv.manifest()["state_len"], np.nan)
 
     def state(self, name: str) -> np.ndarray:
-        self.drv.read_state(self._buf)
+        self.drv.read_states(self._buf)
         off, n = self._st[name]
         return self._buf[off : off + n]
 

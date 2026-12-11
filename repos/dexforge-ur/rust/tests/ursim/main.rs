@@ -1,13 +1,14 @@
-//! Tests against a UR controller: URSim (or a real arm in a cleared
-//! workspace). Built only with the `ursim` feature:
+//! Tests against URSim, never a real arm. Built only with the `ursim`
+//! feature:
 //!
 //! ```text
 //! cargo ursim                     # alias in .cargo/config.toml
 //! cargo test -p dexforge-ur-core --features ursim --test ursim [-- --nocapture]
 //! ```
 //!
-//! `UR_HOST` selects the controller (default 127.0.0.1: URSim in local
-//! Docker / WSL). Tests run one at a time ([`serial`]).
+//! `UR_SIM` selects the simulator (default 127.0.0.1: URSim in local
+//! Docker / WSL); an address equal to `UR_REAL` (the hardware suite's arm) is
+//! refused. Tests run one at a time ([`serial`]).
 //!
 //! - [`script`]: every program compiles on the controller (nothing runs);
 //!   errors are reported with module and line.
@@ -30,12 +31,22 @@ use dexforge_ur_core::{Ur3eDriver, Ur5Driver};
 use common::*;
 use dexhal::math::{ActiveMode, ArmDriver, CoreCommand, Payload};
 
-/// `UR_HOST`, or URSim in local Docker / WSL (ports forwarded to localhost).
+/// `UR_SIM`, or URSim in local Docker / WSL (ports forwarded to localhost).
+/// These tests move the arm without a workspace check, so they refuse the
+/// real arm's address (`UR_REAL`).
 fn host() -> String {
-    std::env::var("UR_HOST")
-        .ok()
+    let var = |name| {
+        std::env::var(name)
+            .ok()
+            .map(|h: String| h.trim().to_owned())
+    };
+    let sim = var("UR_SIM")
         .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| "127.0.0.1".into())
+        .unwrap_or_else(|| "127.0.0.1".into());
+    if var("UR_REAL").is_some_and(|real| real.eq_ignore_ascii_case(&sim)) {
+        panic!("UR_SIM ({sim}) is the real arm (UR_REAL): the URSim tests run only on URSim");
+    }
+    sim
 }
 
 /// There is one controller: the tests take turns.

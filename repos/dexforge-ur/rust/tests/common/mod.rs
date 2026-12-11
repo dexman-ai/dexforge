@@ -1,77 +1,273 @@
-//! Shared by the `ursim` and `hardware` test targets: a 2 ms command / state
-//! loop around any [`ArmDriver`] and command builders.
+//! Shared by the `ursim` and `hardware` test targets: a command / state loop
+//! around any [`ArmDriver`] that runs like dexzero's executor, and command
+//! builders.
 #![allow(dead_code)]
 
 use std::time::{Duration, Instant};
 
-use dexhal::math::{ActiveMode, ArmDriver, CoreCommand, CoreState};
+use dexhal::math::{ActiveMode, ArmDriver, CoreCommand, CoreState, CoreStateView, Timing};
 
+/// The controller's cycle (UR RTDE: 500 Hz).
 pub const PERIOD: Duration = Duration::from_millis(2);
+/// No sample for this long fails the test (s).
+const LINK_LOST: f64 = 1.0;
 
 pub struct Rig<D: ArmDriver> {
     pub d: D,
+    /// Newest state record.
     pub buf: Vec<f64>,
+    scratch: Vec<f64>,
+    /// `buf` holds a record.
+    fresh: bool,
     pub cmd: Vec<f64>,
-    pub next: Instant,
-    /// Write a command every `every` 2 ms ticks (state is read every tick).
+    /// Write a command every `every` controller cycles (waypoint mode:
+    /// 500 / hz); the loop still ticks on every cycle.
     pub every: u32,
-    pub tick: u32,
+    /// `latency.timing: state_paced`: tick on controller samples (as
+    /// dexzero's `state_paced_loop`), not on a host timer.
+    paced: bool,
+    /// Controller time of the next tick and the next write (`NAN` = the
+    /// first sample starts the cadence).
+    next_tick: f64,
+    next_write: f64,
+    /// Host timer of the `kernel_clock` loop.
+    next: Instant,
+    /// Time origins of [`Rig::t`]: controller and host.
+    hw0: f64,
+    host0: Instant,
+    /// Ticks that came after samples for one or more ticks were missed, or
+    /// that found no sample within two periods (dexzero's overruns).
+    pub late: u32,
+    /// Writes that came one or more write periods late.
+    pub late_writes: u32,
+    /// Record transport events into [`Rig::events`] (diagnostics).
+    pub log: bool,
+    /// `[kind, a, b, c, d]`, times on `perf_counter` (s):
+    /// [`EV_READ`] `[_, call, return, requested wait, records (−1 timeout)]`,
+    /// [`EV_RECORD`] `[_, read return, hw_timestamp, receive_time, 0]`,
+    /// [`EV_WRITE`] `[_, call, return, 0, 0]`.
+    pub events: Vec<[f64; 5]>,
+}
+
+pub const EV_READ: f64 = 0.0;
+pub const EV_RECORD: f64 = 1.0;
+pub const EV_WRITE: f64 = 2.0;
+
+/// Whether the sample at controller time `hw` starts a tick, ticks every
+/// `dt` of controller time; dexzero's `paced_tick`. `next_hw` is the next
+/// tick's time (`NAN` before the first); a sample without a timestamp always
+/// ticks. `None` = not this sample, `Some(late)` = tick.
+pub fn paced_tick(hw: f64, next_hw: &mut f64, dt: f64) -> Option<bool> {
+    if !hw.is_finite() {
+        return Some(false);
+    }
+    if !next_hw.is_finite() {
+        *next_hw = hw + dt;
+        return Some(false);
+    }
+    if hw < *next_hw - 0.1 * dt {
+        return None;
+    }
+    *next_hw += dt;
+    if *next_hw <= hw {
+        // Resume the cadence from this sample.
+        *next_hw = hw + dt;
+        return Some(true);
+    }
+    Some(false)
 }
 
 impl<D: ArmDriver> Rig<D> {
     pub fn new(d: D) -> Self {
         let buf = vec![f64::NAN; d.manifest().state_len()];
         let cmd = vec![f64::NAN; d.manifest().command_len()];
+        let paced = d.manifest().timing == Timing::StatePaced;
         Rig {
             d,
+            scratch: buf.clone(),
             buf,
+            fresh: false,
             cmd,
-            next: Instant::now(),
             every: 1,
-            tick: 0,
+            paced,
+            next_tick: f64::NAN,
+            next_write: f64::NAN,
+            next: Instant::now(),
+            hw0: f64::NAN,
+            host0: Instant::now(),
+            late: 0,
+            late_writes: 0,
+            log: false,
+            events: Vec::new(),
         }
     }
 
+    /// Read until `deadline` (host clock, `0` = non-blocking) for at least
+    /// one new record, then drain the rest; `buf` ends on the newest.
+    /// Whether a record arrived.
+    fn ingest(&mut self, deadline: f64) -> bool {
+        let mut got = false;
+        // Bounded: a disconnected driver returns an UNKNOWN record every call.
+        for _ in 0..1024 {
+            let wait = if got { 0.0 } else { deadline };
+            let call = dexhal_plugin::perf_counter();
+            let r = self.d.read_states(&mut self.scratch, wait);
+            if self.log {
+                let ret = dexhal_plugin::perf_counter();
+                let n = match r {
+                    Ok(n) => n as f64,
+                    _ => -1.0,
+                };
+                let req = if wait > 0.0 { wait - call } else { 0.0 };
+                self.events.push([EV_READ, call, ret, req, n]);
+                let len = self.buf.len();
+                for k in 0..n.max(0.0) as usize {
+                    let s = CoreStateView::new(&self.scratch[k * len..(k + 1) * len]).unwrap();
+                    self.events
+                        .push([EV_RECORD, ret, s.hw_timestamp(), s.receive_time(), 0.0]);
+                }
+            }
+            match r {
+                Ok(0) | Err(dexhal::math::ArmError::Timeout) => break,
+                Ok(n) => {
+                    let len = self.buf.len();
+                    self.buf
+                        .copy_from_slice(&self.scratch[(n - 1) * len..n * len]);
+                    self.fresh = true;
+                    got = true;
+                }
+                Err(e) => panic!("read_states: {e:?}"),
+            }
+        }
+        got
+    }
+
+    /// The newest state: drains every pending record without waiting, and
+    /// blocks (up to 1 s) only before the first.
     pub fn state(&mut self) -> CoreState {
-        self.d.read_state(&mut self.buf).expect("read_state");
+        let deadline = if self.fresh {
+            0.0
+        } else {
+            dexhal_plugin::perf_counter() + LINK_LOST
+        };
+        self.ingest(deadline);
         CoreState::read_from(&self.buf).unwrap()
     }
 
-    pub fn aux(&self, label: &str) -> Vec<f64> {
-        let (off, n) = self.d.manifest().aux.offset_of(label).expect(label);
-        self.buf[CoreState::LEN + off..CoreState::LEN + off + n].to_vec()
+    /// Wait for the next tick and return its state. `state_paced`: block for
+    /// controller samples until one starts a tick; a wait of two periods
+    /// without a sample counts as late, [`LINK_LOST`] fails. `kernel_clock`:
+    /// a host timer at [`PERIOD`], then drain.
+    fn tick(&mut self) -> CoreState {
+        if !self.paced {
+            self.next += PERIOD;
+            while Instant::now() < self.next {
+                std::hint::spin_loop();
+            }
+            return self.state();
+        }
+        let dt = PERIOD.as_secs_f64();
+        let mut silent = 0.0;
+        loop {
+            let wait = 2.0 * dt;
+            if !self.ingest(dexhal_plugin::perf_counter() + wait) {
+                self.late += 1;
+                silent += wait;
+                assert!(silent < LINK_LOST, "no controller sample for {LINK_LOST} s");
+                continue;
+            }
+            let hw = self.clock();
+            match paced_tick(hw, &mut self.next_tick, dt) {
+                None => continue,
+                Some(late) => {
+                    self.late += late as u32;
+                    return CoreState::read_from(&self.buf).unwrap();
+                }
+            }
+        }
     }
 
-    /// One 2 ms cycle: read, command (every `every` ticks), pace.
-    pub fn cycle(&mut self, cmd: &CoreCommand) -> CoreState {
-        let s = self.state();
-        if self.tick % self.every == 0 {
-            cmd.write_to(&mut self.cmd).unwrap();
-            self.d.write_command(&self.cmd).expect("write_command");
+    /// The loop's clock: the newest record's controller time when paced,
+    /// host time otherwise (s).
+    fn clock(&self) -> f64 {
+        if self.paced {
+            CoreStateView::new(&self.buf).unwrap().hw_timestamp()
+        } else {
+            dexhal_plugin::perf_counter()
         }
-        self.tick = self.tick.wrapping_add(1);
-        self.next += PERIOD;
-        while Instant::now() < self.next {
-            std::hint::spin_loop();
-        }
+    }
+
+    /// Start a run: reset the cadence, wait for a tick and take its time as
+    /// `t = 0` of [`Rig::t`].
+    pub fn start(&mut self) -> CoreState {
+        self.next_tick = f64::NAN;
+        self.next_write = f64::NAN;
+        self.next = Instant::now();
+        let s = self.tick();
+        self.hw0 = s.hw_timestamp;
+        self.host0 = Instant::now();
         s
     }
 
-    /// Stream `f(t, state)` for `secs`; returns the last state.
+    /// Time since [`Rig::start`] of a tick's state (s): controller time when
+    /// paced (as dexzero's tick time), host time otherwise.
+    pub fn t(&self, s: &CoreState) -> f64 {
+        if self.paced && s.hw_timestamp.is_finite() && self.hw0.is_finite() {
+            s.hw_timestamp - self.hw0
+        } else {
+            self.host0.elapsed().as_secs_f64()
+        }
+    }
+
+    /// One tick: write `cmd` (computed from the last tick's state, whose
+    /// `hw_timestamp` it carries unless set) now, on every `every`-th
+    /// controller cycle, then wait for the next tick.
+    pub fn cycle(&mut self, cmd: &CoreCommand) -> CoreState {
+        let hw = self.clock();
+        let write_dt = self.every.max(1) as f64 * PERIOD.as_secs_f64();
+        let write = if self.every <= 1 {
+            Some(false)
+        } else {
+            paced_tick(hw, &mut self.next_write, write_dt)
+        };
+        if let Some(late) = write {
+            self.late_writes += late as u32;
+            // As the kernel: the controller time of the state it came from (WI-39).
+            let mut cmd = *cmd;
+            if !cmd.hw_timestamp.is_finite() {
+                cmd.hw_timestamp = CoreStateView::new(&self.buf).unwrap().hw_timestamp();
+            }
+            cmd.write_to(&mut self.cmd).unwrap();
+            let call = dexhal_plugin::perf_counter();
+            self.d.write_command(&self.cmd).expect("write_command");
+            if self.log {
+                let ret = dexhal_plugin::perf_counter();
+                self.events.push([EV_WRITE, call, ret, 0.0, 0.0]);
+            }
+        }
+        self.tick()
+    }
+
+    /// Stream `f(t, state)` for `secs` of [`Rig::t`]; returns the last state.
     pub fn run(
         &mut self,
         secs: f64,
         mut f: impl FnMut(f64, &CoreState) -> CoreCommand,
     ) -> CoreState {
-        self.next = Instant::now();
-        self.tick = 0;
-        let t0 = Instant::now();
-        let mut s = self.state();
-        while t0.elapsed().as_secs_f64() < secs {
-            let c = f(t0.elapsed().as_secs_f64(), &s);
+        let mut s = self.start();
+        loop {
+            let t = self.t(&s);
+            if t >= secs {
+                return s;
+            }
+            let c = f(t, &s);
             s = self.cycle(&c);
         }
-        self.state()
+    }
+
+    pub fn aux(&self, label: &str) -> Vec<f64> {
+        let (off, n) = self.d.manifest().aux.offset_of(label).expect(label);
+        self.buf[CoreState::LEN + off..CoreState::LEN + off + n].to_vec()
     }
 
     pub fn idle(&mut self, secs: f64) -> CoreState {

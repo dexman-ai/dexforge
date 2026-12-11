@@ -41,10 +41,6 @@ pub struct UrConfig {
     pub standstill_eps: f64,
     /// Slope of the linear region of the servo correction (1/s, D5).   
     pub servo_gain: f64,
-    /// Fraction of the waypoint-lead error (lead − period) removed per
-    /// waypoint, 0 < g ≤ 1 (D1): bounds the latency under a host/controller
-    /// clock-rate mismatch.
-    pub waypoint_drift_gain: f64,
     /// Admittance defaults until a block 3 arrives (kg, kg·m²; N·s/m, N·m·s/rad).
     pub admittance_mass: [f64; 6],
     pub admittance_damping: [f64; 6],
@@ -72,7 +68,6 @@ impl UrConfig {
         safety_torque: 50.0,
         standstill_eps: 0.001,
         servo_gain: 20.0,
-        waypoint_drift_gain: 0.1,
         admittance_mass: [10.0, 10.0, 10.0, 0.5, 0.5, 0.5],
         admittance_damping: [200.0, 200.0, 200.0, 10.0, 10.0, 10.0],
         yield_mass: [5.0, 5.0, 5.0, 0.2, 0.2, 0.2],
@@ -217,10 +212,6 @@ pub fn parse(body: &str, first_line: usize) -> Result<UrConfig, VendorError> {
                 .is_some(),
             "servo_gain" => positive(parse_f64(value))
                 .map(|v| c.servo_gain = v)
-                .is_some(),
-            "waypoint_drift_gain" => positive(parse_f64(value))
-                .filter(|v| *v <= 1.0)
-                .map(|v| c.waypoint_drift_gain = v)
                 .is_some(),
             "admittance_mass" => non_negative(parse_list(value))
                 .map(|v| c.admittance_mass = v)
