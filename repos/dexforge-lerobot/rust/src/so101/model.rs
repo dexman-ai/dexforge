@@ -455,7 +455,10 @@ pub fn solve(
             continue;
         }
         let residual = frob_residual(&refined, t);
-        if residual > fk_atol {
+        // The refinement minimises the 12-vector residual, which does not read the target's bottom
+        // row, but this Frobenius residual does: a NaN there (or anywhere) makes it NaN, and
+        // `NaN > fk_atol` is false, so a comparison alone would accept the candidate.
+        if !residual.is_finite() || residual > fk_atol {
             continue;
         }
         let q5 = wrap_all(&refined);
@@ -646,8 +649,10 @@ fn pose_errors(q: &[f64; 5], target: &Pose) -> (f64, f64) {
 ///
 /// `_policy` is accepted so the signature matches [`solve`]'s callers; the fit does not use it.
 ///
-/// Returns `None` when no start produces a finite optimum (for example a NaN target).
-/// A target nowhere near the arm still returns the closest configuration, with a large error.
+/// Returns `None` when the target has a non-finite entry anywhere (the fit reads only the 12 pose
+/// entries, so a NaN in the bottom row would otherwise go unnoticed) or when no start produces a
+/// finite optimum. A target nowhere near the arm still returns the closest configuration, with a
+/// large error.
 pub fn solve_nearest(
     t: &Pose,
     q_seed: Option<&[f64; 5]>,
@@ -656,6 +661,9 @@ pub fn solve_nearest(
     _policy: TolerancePolicy,
     max_iters: usize,
 ) -> Option<Nearest> {
+    if !t.iter().all(|v| v.is_finite()) {
+        return None;
+    }
     const CAP: usize = 1 + AIMED_MAX + FALLBACK_STARTS;
     let pan = pan_aim(t);
 
@@ -1300,6 +1308,46 @@ mod tests {
             NEAREST_MAX_ITERS
         )
         .is_none());
+    }
+
+    /// Regression: a NaN in the target's bottom row is not read by the 12-vector residual the fit
+    /// minimises, so an otherwise reachable pose still converged, and its NaN Frobenius closure
+    /// residual compared false against the tolerance and was accepted. No solver may return a
+    /// solution for a pose with a non-finite entry anywhere in it.
+    #[test]
+    fn a_non_finite_entry_in_the_target_is_never_a_solution() {
+        let seed = [0.3, -0.4, 0.5, -0.2, 0.1];
+        let reachable = fk(&seed);
+        assert!(solve(&reachable, None, Some(&seed), true, POLICY, 15)[0].is_some());
+        for bad in [f64::NAN, f64::INFINITY] {
+            for (row, col) in [(3, 0), (3, 1), (3, 2), (3, 3), (0, 3), (1, 1)] {
+                let mut t = reachable;
+                t[(row, col)] = bad;
+                let sols = solve(&t, None, Some(&seed), true, POLICY, 15);
+                assert!(
+                    sols.iter().all(Option::is_none),
+                    "{bad} at ({row}, {col}): {sols:?}"
+                );
+                for kind in [IkKind::Fast, IkKind::Near] {
+                    assert!(
+                        solve_one(&t, &seed, kind, POLICY, 15).is_none(),
+                        "{kind:?}: {bad} at ({row}, {col})"
+                    );
+                }
+                assert!(
+                    solve_nearest(
+                        &t,
+                        Some(&seed),
+                        true,
+                        DEFAULT_ROT_WEIGHT,
+                        POLICY,
+                        NEAREST_MAX_ITERS
+                    )
+                    .is_none(),
+                    "nearest: {bad} at ({row}, {col})"
+                );
+            }
+        }
     }
 
     /// Regression: near the shoulder singularity (target high and close to the base axis) the pan
