@@ -373,6 +373,7 @@ mod tests {
             "IK_BRANCH_RATIO",
             "IK_POSITION_TOL",
             "IK_ROTATION_TOL",
+            "SPEEDL_HORIZON",
         ];
         for (module, src) in MODULES {
             if *module == "rqlib" {

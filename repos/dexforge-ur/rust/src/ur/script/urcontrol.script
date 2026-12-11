@@ -145,6 +145,11 @@ IK_BRANCH_RATIO = 20.0
 ## unreachable step just doesn't move.
 IK_POSITION_TOL = 0.000005
 IK_ROTATION_TOL = 0.00001
+## Lookahead (s) of a Cartesian velocity step. One cycle of a slow twist
+## (< 0.5 mm/s at 500 Hz) is inside the IK dead band, so the IK alternately
+## returned q and the real step and the arm vibrated; over this horizon the
+## dead band is ~0.02 mm/s. The joint velocity is the step / horizon.
+SPEEDL_HORIZON = 0.05
 
 def ur_move(a, v):
   ur_motion = [a, v[0], v[1], v[2], v[3], v[4], v[5]]
@@ -162,16 +167,16 @@ def ur_stop(accel):
   ur_move(accel, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
 #ur:end
 
-## Move the TCP from the actual joints q towards `goal` in one controller
-## cycle (joint velocity scaled to the limits). Stops and returns False when
-## the controller IK has no solution near q, one that misses `goal`
+## Move the TCP from the actual joints q towards `goal`, reached after
+## `horizon` seconds (joint velocity scaled to the limits). Stops and returns
+## False when the controller IK has no solution near q, one that misses `goal`
 ## (IK_POSITION_TOL, IK_ROTATION_TOL), or only one beyond IK_BRANCH_RATIO.
-def ik_move(goal, q, joint_speed, accel):
+def ik_move(goal, q, joint_speed, accel, horizon):
   if get_inverse_kin_has_solution(goal, qnear=q):
     qn = get_inverse_kin(goal, qnear=q)
     miss = pose_trans(pose_inv(get_forward_kin(qn)), goal)
     if norm([miss[0], miss[1], miss[2]]) <= IK_POSITION_TOL and norm([miss[3], miss[4], miss[5]]) <= IK_ROTATION_TOL:
-      vel = joints_sub(qn, q) / TIME_SLICE
+      vel = joints_sub(qn, q) / horizon
       if norm(vel / joint_speed) <= IK_BRANCH_RATIO:
         ur_move(accel, scale_to_limits(vel, joint_speed))
         return True
@@ -248,15 +253,34 @@ def ur_servol(current, q, e, ff, lim, joint_speed, accel):
   lin = servo_step(slice3(e, 0), slice3(ff, 0), lim[0], lim[1])
   rot = servo_step(slice3(e, 3), slice3(ff, 3), lim[2], lim[3])
   waypoint = pose_add(p[(ff[0] + lin[0]) * TIME_SLICE, (ff[1] + lin[1]) * TIME_SLICE, (ff[2] + lin[2]) * TIME_SLICE, (ff[3] + rot[0]) * TIME_SLICE, (ff[4] + rot[1]) * TIME_SLICE, (ff[5] + rot[2]) * TIME_SLICE], current)
-  return ik_move(waypoint, q, joint_speed, accel)
+  return ik_move(waypoint, q, joint_speed, accel, TIME_SLICE)
 #ur:end
 
 ## Cartesian velocity (base axes, rotation about the TCP) as in speedl, but
-## through ik_move. Returns False when the step is unreachable
+## through ik_move over SPEEDL_HORIZON. Returns False when the step is
+## unreachable
 def ur_speedl(twist, lim, joint_speed, accel):
-  d = clamp_twist(twist, lim) * TIME_SLICE
+  d = clamp_twist(twist, lim) * SPEEDL_HORIZON
   goal = pose_add(p[d[0], d[1], d[2], d[3], d[4], d[5]], get_actual_tcp_pose())
-  return ik_move(goal, get_actual_joint_positions(), joint_speed, accel)
+  return ik_move(goal, get_actual_joint_positions(), joint_speed, accel, SPEEDL_HORIZON)
+#ur:end
+
+## Moves twist v towards goal by at most the Cartesian accelerations
+## (lim[1] linear, lim[3] rotational) over dt, as speedl's a and aRot
+def ramp_twist(v, goal, lim, dt):
+  dl = slice3(goal, 0) - slice3(v, 0)
+  n = norm(dl)
+  m = lim[1] * dt
+  if n > m:
+    dl = dl * (m / n)
+  #ur:end
+  da = slice3(goal, 3) - slice3(v, 3)
+  n = norm(da)
+  m = lim[3] * dt
+  if n > m:
+    da = da * (m / n)
+  #ur:end
+  return v + concat(dl, da)
 #ur:end
 
 ################################################################
@@ -287,6 +311,8 @@ def ur_start():
   servo_alpha = ema_alpha(SERVO_FILTER_TAU)
   servo_e = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
   servo_reset = True
+  # commanded twist of cmd 21, ramped at the Cartesian accelerations
+  speedl_v = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
   cart_lim = [DEFAULT_LINEAR_SPEED, DEFAULT_LINEAR_ACCEL, DEFAULT_ROTATIONAL_SPEED, DEFAULT_ROTATIONAL_ACCEL]
   injected = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
   tare_pending = 0
@@ -592,6 +618,7 @@ def ur_start():
       adm_x = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
       adm_v = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
       servo_reset = True
+      speedl_v = vec(get_actual_tcp_speed())
     #ur:end
     prev_exec = exec_type
 
@@ -632,7 +659,12 @@ def ur_start():
     elif exec_type == CMD_SPEEDJ:
       ur_move(joint_accel_max, scale_to_limits(target, joint_speed))
     elif exec_type == CMD_SPEEDL:
-      reachable = ur_speedl(target, cart_lim, joint_speed, joint_accel_max)
+      speedl_v = ramp_twist(speedl_v, clamp_twist(target, cart_lim), cart_lim, dt)
+      reachable = ur_speedl(speedl_v, cart_lim, joint_speed, joint_accel_max)
+      if not reachable:
+        # the arm stopped: resume from rest
+        speedl_v = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+      #ur:end
     elif exec_type == CMD_SERVO_J:
       servo_e = servo_filter(servo_e, joints_sub(target, get_actual_joint_positions()), servo_reset, servo_alpha)
       servo_reset = False
