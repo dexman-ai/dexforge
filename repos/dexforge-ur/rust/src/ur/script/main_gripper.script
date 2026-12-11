@@ -1,0 +1,10 @@
+################################################################
+## main_gripper.script (variants with a Robotiq gripper)
+## Runs the control loops of arm and gripper.
+################################################################
+from urcommon import *
+from urcontrol import *
+from rqcontrol import *
+textmsg("dexforge UR driver active")
+rqthread = run rq_thread_fn()
+ur_start()

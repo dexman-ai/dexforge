@@ -13,7 +13,9 @@ pub mod generated_kinematics;
 pub mod ik_solver;
 
 pub use arm::{Ur5, DOF, MAX_SOLUTIONS};
-pub use driver::{Ur5Driver, MANIFEST};
+#[cfg(feature = "std")]
+pub use driver::{Ur5Driver, Ur5RobotiqDriver};
+pub use driver::{Ur5RobotiqVariant, Ur5Variant, MANIFEST};
 
 #[cfg(test)]
 mod dynamics_parity;

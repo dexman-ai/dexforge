@@ -41,7 +41,7 @@ def drv(arm_name):
 
 def state(d):
     buf = np.full(d.manifest()["state_len"], np.nan)
-    d.read_state(buf)
+    d.read_states(buf)
     lay = dexforge_ur.state_layout()
     f = lambda name: buf[lay[name][0] : lay[name][0] + lay[name][1]]  # noqa: E731
     return buf, f
@@ -248,11 +248,11 @@ def test_latency_queues_shift_by_manifest_cycles(arm_name):
 
 def test_n_cycles_produce_n_timestamps(drv):
     _, f = state(drv)
-    t0 = f("timestamp")[0]
+    t0 = f("hw_timestamp")[0]
     drv.step(10)
     _, f = state(drv)
     stale = drv.manifest()["state_staleness_cycles"]
-    assert abs((f("timestamp")[0] - t0) - (10 - stale) * drv.dt) < 1e-12
+    assert abs((f("hw_timestamp")[0] - t0) - (10 - stale) * drv.dt) < 1e-12
 
 
 def test_threaded_loop_latches_commands(arm_name):
@@ -363,7 +363,7 @@ def test_use_before_connect_is_a_clear_error(arm_name):
     with pytest.raises(RuntimeError, match="not connected"):
         d.step()
     with pytest.raises(RuntimeError, match="not connected"):
-        d.read_state(np.zeros(d.manifest()["state_len"]))
+        d.read_states(np.zeros(d.manifest()["state_len"]))
 
 
 def test_mjcf_mesh_names_do_not_collide_and_paths_are_escaped(tmp_path, arm_name):

@@ -273,7 +273,8 @@ delta_d = [ 1, 1, 1, 1, 1, 1]
 
     #[test]
     fn driver_uses_the_file() {
-        let mut driver = Ur5Driver::new().unwrap();
+        let mut driver =
+            Ur5Driver::new(crate::ur::UrOptions::default(), dexhal_plugin::perf_counter).unwrap();
         let text = small();
         driver
             .set_calibration(&calibration_data(&text).unwrap())

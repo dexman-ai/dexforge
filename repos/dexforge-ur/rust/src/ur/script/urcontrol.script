@@ -1,0 +1,721 @@
+################################################################
+## urcontrol.script
+## dexforge UR register contract v2 (spec.md B3, B4, D8).
+##
+## Interruptible control loop at the controller period: every cycle reads the
+## fixed ints and either one motion command (speedj, speedl, joint servo,
+## Cartesian servo, wrench, admittance) or one config block, runs the force
+## pipeline (contact, reflex latch, safety limit) and publishes exactly one
+## joint velocity to the motion thread, which replays it with speedj every
+## controller cycle. An iteration that overruns the cycle therefore
+## delays the next update instead of letting speedj expire (which would
+## decelerate the arm); the loop integrates over the measured cycle count.
+## With WAYPOINT_PERIOD > 0 the position references (30, 31,
+## 50) are sparse time-stamped waypoints, interpolated by cubic Hermite
+## segments with one waypoint of buffering (D1).
+##
+## Register numbers, CONTRACT_VERSION, TIME_SLICE and the defaults are
+## load-time constants injected by the driver (src/ur/script.rs) from the
+## same table the driver uses (src/ur/registers.rs). force_mode() is never
+## used (D4), and neither is speedl: Cartesian velocities go through the
+## controller IK (ik_move), so an unreachable or singular target holds the arm
+## and reports OVERRIDE_UNREACHABLE instead of raising a runtime exception
+## that ends the program. All loop state lives in ur_start(); the only
+## program-scope variables are ur_motion (written by ur_move) and ur_cycles
+## (written by the motion thread).
+################################################################
+
+def read_in_float6(start):
+  return [read_input_float_register(start), read_input_float_register(start + 1), read_input_float_register(start + 2), read_input_float_register(start + 3), read_input_float_register(start + 4), read_input_float_register(start + 5)]
+#ur:end
+
+def write_out_float6(start, values):
+  write_output_float_register(start, values[0])
+  write_output_float_register(start + 1, values[1])
+  write_output_float_register(start + 2, values[2])
+  write_output_float_register(start + 3, values[3])
+  write_output_float_register(start + 4, values[4])
+  write_output_float_register(start + 5, values[5])
+#ur:end
+
+## EMA coefficient for a filter time constant (tau <= 0: no filtering)
+def ema_alpha(tau):
+  if tau <= 0:
+    return 1.0
+  #ur:end
+  return TIME_SLICE / (tau + TIME_SLICE)
+#ur:end
+
+def joints_still(qd):
+  i = 0
+  while i < 6:
+    if norm(qd[i]) >= STANDSTILL_EPS:
+      return False
+    #ur:end
+    i = i + 1
+  #ur:end
+  return True
+#ur:end
+
+## Position correction speed: sqrt(2 a |e|) with a linear region of slope
+## SERVO_GAIN near zero (D5)
+def servo_corr(e, acc):
+  mag = norm(e)
+  s = sqrt(2 * acc * mag)
+  lin = SERVO_GAIN * mag
+  if lin < s:
+    s = lin
+  #ur:end
+  if e < 0:
+    return -s
+  #ur:end
+  return s
+#ur:end
+
+## Compliant-axis mask of an M-D-K gain set (m, d >= 0): 0 for a rigid axis
+## (m = 0 and d = 0), 1 otherwise
+def adm_mask(m, d):
+  r = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+  i = 0
+  while i < 6:
+    if m[i] <= 0 and d[i] <= 0:
+      r[i] = 0.0
+    #ur:end
+    i = i + 1
+  #ur:end
+  return r
+#ur:end
+
+## 1 - r per axis: keeps the M-D-K denominator non-zero on rigid axes
+def adm_pad(r):
+  return [1 - r[0], 1 - r[1], 1 - r[2], 1 - r[3], 1 - r[4], 1 - r[5]]
+#ur:end
+
+## One implicit (backward) Euler step of the per-axis M-D-K admittance
+## m a + d v + k x = e, unconditionally stable for any gains: returns the
+## new velocity v'; the new deflection is r * (x + v' dt). With m = 0 an axis
+## is a first-order damper (d v + k x = e); a rigid axis (mask r = 0) has
+## x = v = 0. Element-wise list arithmetic only (cycle budget).
+def adm_vel(x, v, e, m, d, k, r, pad, dt):
+  return r * (m * v + (e - k * x) * dt) / (m + d * dt + k * (dt * dt) + pad)
+#ur:end
+
+## Whether a command type is a position reference that waypoint mode
+## interpolates (D1)
+def interpolated(kind):
+  return kind == CMD_SERVO_J or kind == CMD_SERVO_L or kind == CMD_ADMITTANCE
+#ur:end
+
+## Segment coordinates of a waypoint relative to the segment origin: joint
+## offsets, or (position offset, rotation vector of R_waypoint R_origin^T)
+## in base axes for a Cartesian pose. pose_add(pose(x), pose(origin)) maps
+## them back.
+def wp_delta(waypoint, origin, cartesian):
+  if not cartesian:
+    return joints_sub(waypoint, origin)
+  #ur:end
+  rel = pose_trans(pose(waypoint), pose_inv(pose(origin)))
+  return [waypoint[0] - origin[0], waypoint[1] - origin[1], waypoint[2] - origin[2], rel[3], rel[4], rel[5]]
+#ur:end
+
+def wp_point(x, origin, cartesian):
+  if not cartesian:
+    return origin + x
+  #ur:end
+  return vec(pose_add(pose(x), pose(origin)))
+#ur:end
+
+################################################################
+## Motion execution (program scope)
+################################################################
+## Latest velocity command: [joint accel, joint velocity (6)]. Always
+## replaced as a whole list, so the motion thread never sees a mixed command.
+ur_motion = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+## Controller cycles executed by the motion thread (the loop's clock)
+ur_cycles = 0
+## An IK solution whose one-cycle joint step exceeds this multiple of the
+## joint speed limit (norm over joints) is on another branch or deep in a
+## singularity, and is refused rather than driven towards
+IK_BRANCH_RATIO = 20.0
+## Forward-kinematics check of an IK solution (m, rad). Near a singularity
+## get_inverse_kin_has_solution reports a solution for an unreachable step and
+## get_inverse_kin returns q unchanged; reachable steps are exact to ~1e-9 m,
+## except below the solver's dead band (~1e-6 m / 1e-6 rad), where it may
+## also return q unchanged. The tolerances sit above that band; a smaller
+## unreachable step just doesn't move.
+IK_POSITION_TOL = 0.000005
+IK_ROTATION_TOL = 0.00001
+## Lookahead (s) of a Cartesian velocity step. One cycle of a slow twist
+## (< 0.5 mm/s at 500 Hz) is inside the IK dead band, so the IK alternately
+## returned q and the real step and the arm vibrated; over this horizon the
+## dead band is ~0.02 mm/s. The joint velocity is the step / horizon.
+SPEEDL_HORIZON = 0.05
+
+def ur_move(a, v):
+  ur_motion = [a, v[0], v[1], v[2], v[3], v[4], v[5]]
+#ur:end
+
+thread ur_motion_thread():
+  while True:
+    mo = ur_motion
+    speedj([mo[1], mo[2], mo[3], mo[4], mo[5], mo[6]], mo[0], TIME_SLICE)
+    ur_cycles = ur_cycles + 1
+  #ur:end
+#ur:end
+
+def ur_stop(accel):
+  ur_move(accel, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+#ur:end
+
+## Move the TCP from the actual joints q towards `goal`, reached after
+## `horizon` seconds (joint velocity scaled to the limits). Stops and returns
+## False when the controller IK has no solution near q, one that misses `goal`
+## (IK_POSITION_TOL, IK_ROTATION_TOL), or only one beyond IK_BRANCH_RATIO.
+def ik_move(goal, q, joint_speed, accel, horizon):
+  if get_inverse_kin_has_solution(goal, qnear=q):
+    qn = get_inverse_kin(goal, qnear=q)
+    miss = pose_trans(pose_inv(get_forward_kin(qn)), goal)
+    if norm([miss[0], miss[1], miss[2]]) <= IK_POSITION_TOL and norm([miss[3], miss[4], miss[5]]) <= IK_ROTATION_TOL:
+      vel = joints_sub(qn, q) / horizon
+      if norm(vel / joint_speed) <= IK_BRANCH_RATIO:
+        ur_move(accel, scale_to_limits(vel, joint_speed))
+        return True
+      #ur:end
+    #ur:end
+  #ur:end
+  ur_stop(accel)
+  return False
+#ur:end
+
+## Low-pass (EMA, coefficient alpha) of the servo position error, so that
+## measurement noise and structural vibration are not fed back at the full
+## servo gain (D5); reset: start from e
+def servo_filter(ef, e, reset, alpha):
+  if reset:
+    return e
+  #ur:end
+  return ef + (e - ef) * alpha
+#ur:end
+
+## Cartesian servo error from `current` to `target` in base axes:
+## [translation, rotation vector of target * inv(current)]
+def pose_err(target, current):
+  r = pose_trans(target, pose_inv(current))
+  return [target[0] - current[0], target[1] - current[1], target[2] - current[2], r[3], r[4], r[5]]
+#ur:end
+
+## Joint servo with velocity feedforward: v = ff + corr(e), e the filtered
+## error target - q (D5)
+## lin = 2 a / SERVO_GAIN^2 per joint: below that error the correction is in
+## its linear region for every joint and needs no per-joint loop
+def ur_servoj(e, ff, joint_speed, joint_accel, accel, lin):
+  if norm(e / lin) <= 1:
+    vel = ff + e * SERVO_GAIN
+  else:
+    vel = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    i = 0
+    while i < 6:
+      vel[i] = ff[i] + servo_corr(e[i], joint_accel[i])
+      i = i + 1
+    #ur:end
+  #ur:end
+  ur_move(accel, scale_to_limits(vel, joint_speed))
+#ur:end
+
+## Correction velocity (3-vector) along the error e: corr(|e|), at most the
+## speed left beside the feedforward ff and at most |e| in one cycle
+def servo_step(e, ff, speed, acc):
+  mag = norm(e)
+  if mag <= 0:
+    return [0.0, 0.0, 0.0]
+  #ur:end
+  s = servo_corr(mag, acc)
+  room = speed - norm(ff)
+  if s > room:
+    s = room
+  #ur:end
+  if s * TIME_SLICE > mag:
+    s = mag / TIME_SLICE
+  #ur:end
+  if s <= 0:
+    return [0.0, 0.0, 0.0]
+  #ur:end
+  return e * (s / mag)
+#ur:end
+
+## Cartesian servo with twist feedforward (D3, D5): one-cycle step from the
+## actual pose `current` (joints q) of (ff + correction) * TIME_SLICE, the
+## correction from the filtered error e (pose_err). Translation and rotation
+## are corrected and limited independently, so an error in one never scales
+## the other's feedforward. qnear = q, joint wrap.
+## Returns False when the step is unreachable (ik_move)
+def ur_servol(current, q, e, ff, lim, joint_speed, accel):
+  lin = servo_step(slice3(e, 0), slice3(ff, 0), lim[0], lim[1])
+  rot = servo_step(slice3(e, 3), slice3(ff, 3), lim[2], lim[3])
+  waypoint = pose_add(p[(ff[0] + lin[0]) * TIME_SLICE, (ff[1] + lin[1]) * TIME_SLICE, (ff[2] + lin[2]) * TIME_SLICE, (ff[3] + rot[0]) * TIME_SLICE, (ff[4] + rot[1]) * TIME_SLICE, (ff[5] + rot[2]) * TIME_SLICE], current)
+  return ik_move(waypoint, q, joint_speed, accel, TIME_SLICE)
+#ur:end
+
+## Cartesian velocity (base axes, rotation about the TCP) as in speedl, but
+## through ik_move over SPEEDL_HORIZON. Returns False when the step is
+## unreachable
+def ur_speedl(twist, lim, joint_speed, accel):
+  d = clamp_twist(twist, lim) * SPEEDL_HORIZON
+  goal = pose_add(p[d[0], d[1], d[2], d[3], d[4], d[5]], get_actual_tcp_pose())
+  return ik_move(goal, get_actual_joint_positions(), joint_speed, accel, SPEEDL_HORIZON)
+#ur:end
+
+## Moves twist v towards goal by at most the Cartesian accelerations
+## (lim[1] linear, lim[3] rotational) over dt, as speedl's a and aRot
+def ramp_twist(v, goal, lim, dt):
+  dl = slice3(goal, 0) - slice3(v, 0)
+  n = norm(dl)
+  m = lim[1] * dt
+  if n > m:
+    dl = dl * (m / n)
+  #ur:end
+  da = slice3(goal, 3) - slice3(v, 3)
+  n = norm(da)
+  m = lim[3] * dt
+  if n > m:
+    da = da * (m / n)
+  #ur:end
+  return v + concat(dl, da)
+#ur:end
+
+################################################################
+## Control loop
+################################################################
+def ur_start():
+  # session configuration (config blocks 2-5)
+  filter_alpha = ema_alpha(DEFAULT_FILTER_TAU)
+  contact_force = DEFAULT_CONTACT_FORCE
+  contact_torque = DEFAULT_CONTACT_TORQUE
+  safety_force = DEFAULT_SAFETY_FORCE
+  safety_torque = DEFAULT_SAFETY_TORQUE
+  reflex_rot = p[0, 0, 0, 0, 0, 0]
+  adm_m = DEFAULT_ADMITTANCE_MASS
+  adm_d = DEFAULT_ADMITTANCE_DAMPING
+  adm_k = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  task_rot = p[0, 0, 0, 0, 0, 0]
+  task_base = True
+  adm_r = adm_mask(adm_m, adm_d)
+  adm_rp = adm_pad(adm_r)
+  yield_r = adm_mask(YIELD_MASS, YIELD_DAMPING)
+  yield_rp = adm_pad(yield_r)
+  joint_speed = DEFAULT_JOINT_SPEED
+  joint_accel = DEFAULT_JOINT_ACCEL
+  joint_accel_max = max(joint_accel)
+  servo_lin = joint_accel * (2 / (SERVO_GAIN * SERVO_GAIN))
+  # filtered servo error (joint or Cartesian, by mode); reset on mode change
+  servo_alpha = ema_alpha(SERVO_FILTER_TAU)
+  servo_e = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  servo_reset = True
+  # commanded twist of cmd 21, ramped at the Cartesian accelerations
+  speedl_v = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  cart_lim = [DEFAULT_LINEAR_SPEED, DEFAULT_LINEAR_ACCEL, DEFAULT_ROTATIONAL_SPEED, DEFAULT_ROTATIONAL_ACCEL]
+  injected = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  tare_pending = 0
+
+  # registers of the last motion command
+  motion_type = CMD_STOP
+  target = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  ff = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  bias = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  thresholds = [-1.0, -1.0, -1.0, -1.0, -1.0, -1.0]
+
+  # loop state; stale register contents from an earlier session are ignored
+  # until the first fresh cmd_timestamp
+  last_ts = read_input_integer_register(IN_CMD_TIMESTAMP)
+  stale = DEFAULT_WATCHDOG_CYCLES + 1
+  last_seq = -1
+  last_flags = read_input_integer_register(IN_CMD_FLAGS)
+  tare_echo = 0
+  tcp_force = get_tcp_force()
+  ema = [tcp_force[0], tcp_force[1], tcp_force[2], tcp_force[3], tcp_force[4], tcp_force[5]]
+  contact_time = 0.0
+  latch = 0
+  latch_action = -1
+  latch_time = 0.0
+  override_steps = 0
+  prev_exec = CMD_STOP
+  adm_x = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  adm_v = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+  # waypoint mode (D1): the current Hermite segment, in segment coordinates
+  # relative to wp_origin, on the script's own clock (s)
+  wp_valid = False
+  wp_clock = 0.0
+  wp_start = 0.0
+  wp_end = 0.0
+  wp_dur = WAYPOINT_PERIOD
+  wp_hw = 0
+  wp_origin = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  wp_x1 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  wp_v0 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  wp_v1 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  wp_in = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  wp_cart = False
+
+  # the motion thread executes the published velocity and counts cycles;
+  # steps = controller cycles since the previous iteration (> 1: overrun)
+  ur_stop(joint_accel_max)
+  motion_thread = run ur_motion_thread()
+  last_cycles = ur_cycles
+  overruns = 0
+
+  write_output_integer_register(OUT_CONTRACT_VERSION, CONTRACT_VERSION)
+  write_output_integer_register(OUT_CONFIG_ACK_SEQ, -1)
+  write_output_integer_register(OUT_CONFIG_RESULT, RESULT_OK)
+  write_output_integer_register(OUT_CYCLE_OVERRUNS, 0)
+
+  while True:
+    now = ur_cycles
+    steps = now - last_cycles
+    last_cycles = now
+    if steps < 1:
+      steps = 1
+    elif steps > 1:
+      overruns = overruns + steps - 1
+      write_output_integer_register(OUT_CYCLE_OVERRUNS, overruns)
+    #ur:end
+    dt = steps * TIME_SLICE
+
+    # fixed ints, valid in every packet
+    ts = read_input_integer_register(IN_CMD_TIMESTAMP)
+    cmd_type = read_input_integer_register(IN_CMD_TYPE)
+    reflex_action = read_input_integer_register(IN_REFLEX_ACTION)
+    wd_limit = read_input_integer_register(IN_WATCHDOG_CYCLES)
+    flags = read_input_integer_register(IN_CMD_FLAGS)
+    if wd_limit <= 0:
+      wd_limit = DEFAULT_WATCHDOG_CYCLES
+    #ur:end
+    fresh = ts != last_ts
+    if fresh:
+      stale = 0
+      last_ts = ts
+    else:
+      stale = stale + steps
+    #ur:end
+    write_output_integer_register(OUT_CMD_TIMESTAMP_ECHO, last_ts)
+    write_output_integer_register(OUT_STALE_COUNT, stale)
+
+    standstill = joints_still(get_actual_joint_speeds()) and (motion_type == CMD_STOP or (motion_type == CMD_SERVO_J and all_zero(ff)))
+    config_cycle = cmd_type == CMD_CONFIG
+
+    if config_cycle:
+      # config command: apply the block once per sequence number (D8)
+      seq = read_input_integer_register(IN_CONFIG_SEQ)
+      if fresh and seq != last_seq:
+        last_seq = seq
+        block = read_input_integer_register(IN_CONFIG_BLOCK)
+        c0 = read_in_float6(IN_CONFIG_PAYLOAD)
+        c1 = read_in_float6(IN_CONFIG_PAYLOAD + 6)
+        c2 = read_in_float6(IN_CONFIG_PAYLOAD + 12)
+        c3 = read_in_float6(IN_CONFIG_PAYLOAD + 18)
+        result = RESULT_OK
+        if block == BLOCK_PAYLOAD_TCP_GRAVITY:
+          if not standstill:
+            result = RESULT_NOT_ALLOWED
+          elif c0[0] < 0:
+            result = RESULT_INVALID
+          else:
+            set_target_payload(c0[0], [c0[1], c0[2], c0[3]], [c0[4], c0[5], c1[0], c1[1], c1[2], c1[3]])
+            set_tcp(p[c1[4], c1[5], c2[0], c2[1], c2[2], c2[3]])
+            set_gravity([c2[4], c2[5], c3[0]])
+            tare_pending = 1
+          #ur:end
+        elif block == BLOCK_FORCE_DETECTION:
+          if not standstill:
+            result = RESULT_NOT_ALLOWED
+          elif c0[0] < 0 or c0[1] <= 0 or c0[2] <= 0 or c0[3] <= 0 or c0[4] <= 0:
+            result = RESULT_INVALID
+          else:
+            filter_alpha = ema_alpha(c0[0])
+            contact_force = c0[1]
+            contact_torque = c0[2]
+            safety_force = c0[3]
+            safety_torque = c0[4]
+            reflex_rot = p[0, 0, 0, c0[5], c1[0], c1[1]]
+          #ur:end
+        elif block == BLOCK_ADMITTANCE:
+          if min(c0) < 0 or min(c1) < 0 or min(c2) < 0:
+            result = RESULT_INVALID
+          else:
+            adm_m = c0
+            adm_d = c1
+            adm_k = c2
+            # re-express the M-D-K state in the new task frame (no jump)
+            new_rot = p[0, 0, 0, c3[3], c3[4], c3[5]]
+            change = pose_trans(pose_inv(new_rot), task_rot)
+            adm_x = rotate6(adm_x, change)
+            adm_v = rotate6(adm_v, change)
+            adm_r = adm_mask(adm_m, adm_d)
+            adm_rp = adm_pad(adm_r)
+            task_rot = new_rot
+            task_base = c3[3] == 0 and c3[4] == 0 and c3[5] == 0
+          #ur:end
+        elif block == BLOCK_LIMITS:
+          if min(c0) <= 0 or min(c1) <= 0 or min([c2[0], c2[1], c2[2], c2[3]]) <= 0:
+            result = RESULT_INVALID
+          else:
+            joint_speed = c0
+            joint_accel = c1
+            joint_accel_max = max(joint_accel)
+            servo_lin = joint_accel * (2 / (SERVO_GAIN * SERVO_GAIN))
+            cart_lim = [c2[0], c2[1], c2[2], c2[3]]
+          #ur:end
+        elif block == BLOCK_TEST_INJECTION:
+          if TEST_INJECTION:
+            injected = c0
+          else:
+            result = RESULT_UNKNOWN
+          #ur:end
+        else:
+          result = RESULT_UNKNOWN
+        #ur:end
+        write_output_integer_register(OUT_CONFIG_RESULT, result)
+        write_output_integer_register(OUT_CONFIG_ACK_SEQ, seq)
+      #ur:end
+      # motion continues on its last targets: dense mode extrapolates by one
+      # cycle, waypoint mode continues its segment (D8)
+      if fresh and (WAYPOINT_PERIOD <= 0 or not interpolated(motion_type)):
+        if motion_type == CMD_SERVO_J:
+          target = [target[0] + ff[0] * TIME_SLICE, target[1] + ff[1] * TIME_SLICE, target[2] + ff[2] * TIME_SLICE, target[3] + ff[3] * TIME_SLICE, target[4] + ff[4] * TIME_SLICE, target[5] + ff[5] * TIME_SLICE]
+        elif motion_type == CMD_SERVO_L or motion_type == CMD_ADMITTANCE:
+          target = vec(pose_add(p[ff[0] * TIME_SLICE, ff[1] * TIME_SLICE, ff[2] * TIME_SLICE, ff[3] * TIME_SLICE, ff[4] * TIME_SLICE, ff[5] * TIME_SLICE], pose(target)))
+        #ur:end
+      #ur:end
+    elif WAYPOINT_PERIOD > 0 and interpolated(cmd_type):
+      # waypoint mode (D1): a new waypoint starts a segment from the current
+      # interpolated point to it; its end advances by the hw_timestamp gap
+      # (controller clock, WI-39), so the reference lags by one waypoint
+      # period and host-side jitter in the arrival time only moves the start
+      if fresh:
+        hw = read_input_integer_register(IN_HW_TIMESTAMP)
+        wp_in = read_in_float6(IN_TARGET)
+        wp_cart = cmd_type != CMD_SERVO_J
+        if wp_valid and cmd_type == motion_type:
+          wp_t = wp_clock - wp_start
+          wp_origin = wp_point(hermite_x(wp_x1, wp_v0, wp_v1, wp_dur, wp_t), wp_origin, wp_cart)
+          wp_v0 = hermite_v(wp_x1, wp_v0, wp_v1, wp_dur, wp_t)
+          # hw_timestamp is in ms modulo 2^31 (an int literal cannot hold 2^31)
+          gap = hw - wp_hw
+          if gap < 0:
+            gap = gap + 2147483648.0
+          #ur:end
+          wp_end = wp_end + gap * 0.001
+        else:
+          if wp_cart:
+            wp_origin = vec(get_actual_tcp_pose())
+          else:
+            wp_origin = get_actual_joint_positions()
+          #ur:end
+          wp_v0 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+          wp_end = wp_clock + WAYPOINT_PERIOD
+        #ur:end
+        wp_dur = wp_end - wp_clock
+        if wp_dur < TIME_SLICE:
+          wp_dur = TIME_SLICE
+        elif wp_dur > 2 * WAYPOINT_PERIOD:
+          wp_dur = 2 * WAYPOINT_PERIOD
+        #ur:end
+        wp_end = wp_clock + wp_dur
+        wp_start = wp_clock
+        wp_x1 = wp_delta(wp_in, wp_origin, wp_cart)
+        wp_v1 = read_in_float6(IN_FEEDFORWARD)
+        wp_hw = hw
+        wp_valid = True
+      #ur:end
+      motion_type = cmd_type
+      bias = read_in_float6(IN_WRENCH_BIAS)
+      thresholds = read_in_float6(IN_REFLEX_THRESHOLD)
+    else:
+      motion_type = cmd_type
+      target = read_in_float6(IN_TARGET)
+      ff = read_in_float6(IN_FEEDFORWARD)
+      bias = read_in_float6(IN_WRENCH_BIAS)
+      thresholds = read_in_float6(IN_REFLEX_THRESHOLD)
+    #ur:end
+
+    # command flags: act on a 0 -> 1 edge (bit 0 tare; bit 1 gripper
+    # calibration, executed by the gripper thread)
+    if bit_set(flags, FLAG_TARE):
+      if not bit_set(last_flags, FLAG_TARE):
+        if standstill:
+          zero_ftsensor()
+          tare_pending = 0
+          tare_echo = FLAG_TARE
+        else:
+          tare_echo = FLAG_TARE_REFUSED
+          write_output_integer_register(OUT_CONFIG_RESULT, RESULT_NOT_ALLOWED)
+        #ur:end
+      #ur:end
+    else:
+      tare_echo = 0
+    #ur:end
+    cal_echo = 0
+    if bit_set(flags, FLAG_GRIPPER_CALIBRATE):
+      if HAS_GRIPPER:
+        if read_output_integer_register(OUT_GRIPPER_CALIBRATED) == 1:
+          cal_echo = FLAG_GRIPPER_CALIBRATE
+        #ur:end
+      else:
+        cal_echo = FLAG_GRIPPER_CALIBRATE_REFUSED
+      #ur:end
+    #ur:end
+    last_flags = flags
+    write_output_integer_register(OUT_CMD_FLAGS_ECHO, tare_echo + cal_echo)
+    write_output_integer_register(OUT_FLAGS, tare_pending)
+
+    # force pipeline: raw -> per-axis EMA -> contact / reflex / safety
+    tcp_force = get_tcp_force()
+    raw = [tcp_force[0] + injected[0], tcp_force[1] + injected[1], tcp_force[2] + injected[2], tcp_force[3] + injected[3], tcp_force[4] + injected[4], tcp_force[5] + injected[5]]
+    ema = raw * filter_alpha + ema * (1 - filter_alpha)
+    write_out_float6(OUT_FILTERED_WRENCH, ema)
+    if norm(slice3(ema, 0)) > contact_force or norm(slice3(ema, 3)) > contact_torque:
+      contact_time = contact_time + dt
+    else:
+      contact_time = 0.0
+    #ur:end
+    write_output_float_register(OUT_CONTACT_DURATION, contact_time)
+
+    # reflex latch (C3): acknowledged by an Idle command or a disabled action
+    if latch != 0 and (motion_type == CMD_STOP or reflex_action < 0):
+      latch = 0
+    #ur:end
+    if latch == 0:
+      if norm(slice3(raw, 0)) > safety_force or norm(slice3(raw, 3)) > safety_torque:
+        latch = REFLEX_SAFETY
+        latch_action = REFLEX_ACTION_STOP
+      elif reflex_action >= 0 and motion_type != CMD_STOP:
+        if exceeds(rotate6(ema, pose_inv(reflex_rot)), thresholds):
+          latch = REFLEX_COMMANDED
+          latch_action = reflex_action
+        #ur:end
+      #ur:end
+      latch_time = 0.0
+    else:
+      latch_time = latch_time + dt
+    #ur:end
+    write_output_integer_register(OUT_REFLEX_FIRED, latch)
+    write_output_float_register(OUT_REFLEX_DURATION, latch_time)
+
+    # overrides: watchdog (3), then the reflex latch (1 commanded, 2 safety)
+    exec_type = motion_type
+    override_type = 0
+    if stale > wd_limit:
+      exec_type = CMD_STOP
+      override_type = OVERRIDE_WATCHDOG
+    elif latch != 0:
+      override_type = latch
+      exec_type = CMD_STOP
+      if latch_action == REFLEX_ACTION_YIELD:
+        exec_type = EXEC_YIELD
+      #ur:end
+    #ur:end
+    if exec_type != prev_exec:
+      adm_x = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+      adm_v = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+      servo_reset = True
+      speedl_v = vec(get_actual_tcp_speed())
+    #ur:end
+    prev_exec = exec_type
+
+    # waypoint mode: the servo reference is the interpolated point; any
+    # override or other mode ends the segment
+    if wp_valid:
+      if exec_type == motion_type and interpolated(motion_type):
+        wp_t = wp_clock - wp_start
+        target = wp_point(hermite_x(wp_x1, wp_v0, wp_v1, wp_dur, wp_t), wp_origin, wp_cart)
+        ff = hermite_v(wp_x1, wp_v0, wp_v1, wp_dur, wp_t)
+      else:
+        wp_valid = False
+        ff = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        if wp_cart:
+          target = vec(get_actual_tcp_pose())
+        else:
+          target = get_actual_joint_positions()
+        #ur:end
+      #ur:end
+    #ur:end
+    wp_clock = wp_clock + dt
+
+    if config_cycle:
+      write_output_integer_register(OUT_APPLIED_CMD_TYPE, CMD_CONFIG)
+    else:
+      write_output_integer_register(OUT_APPLIED_CMD_TYPE, exec_type)
+    #ur:end
+    if exec_type == CMD_STOP:
+      write_out_float6(OUT_EXECUTED_CMD, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    else:
+      write_out_float6(OUT_EXECUTED_CMD, target)
+    #ur:end
+
+    # publish exactly one joint velocity to the motion thread
+    reachable = True
+    if exec_type == CMD_STOP:
+      ur_stop(joint_accel_max)
+    elif exec_type == CMD_SPEEDJ:
+      ur_move(joint_accel_max, scale_to_limits(target, joint_speed))
+    elif exec_type == CMD_SPEEDL:
+      speedl_v = ramp_twist(speedl_v, clamp_twist(target, cart_lim), cart_lim, dt)
+      reachable = ur_speedl(speedl_v, cart_lim, joint_speed, joint_accel_max)
+      if not reachable:
+        # the arm stopped: resume from rest
+        speedl_v = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+      #ur:end
+    elif exec_type == CMD_SERVO_J:
+      servo_e = servo_filter(servo_e, joints_sub(target, get_actual_joint_positions()), servo_reset, servo_alpha)
+      servo_reset = False
+      ur_servoj(servo_e, ff, joint_speed, joint_accel, joint_accel_max, servo_lin)
+    elif exec_type == CMD_SERVO_L:
+      servo_q = get_actual_joint_positions()
+      servo_pose = get_actual_tcp_pose()
+      servo_e = servo_filter(servo_e, pose_err(pose(target), servo_pose), servo_reset, servo_alpha)
+      servo_reset = False
+      reachable = ur_servol(servo_pose, servo_q, servo_e, ff, cart_lim, joint_speed, joint_accel_max)
+    elif exec_type == CMD_WRENCH:
+      # K = 0 admittance driven by (wrench - bias), both in base axes,
+      # integrated in the task frame
+      adm_v = adm_vel(adm_x, adm_v, rotate6(ema - bias, pose_inv(task_rot)), adm_m, adm_d, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], adm_r, adm_rp, dt)
+      reachable = ur_speedl(rotate6(adm_v, task_rot) + ff, cart_lim, joint_speed, joint_accel_max)
+    elif exec_type == CMD_ADMITTANCE:
+      # M-D-K deflection added to the Cartesian servo target (D2)
+      # (the rotations are skipped for a base-aligned task frame: cycle budget)
+      if task_base:
+        adm_v = adm_vel(adm_x, adm_v, ema - bias, adm_m, adm_d, adm_k, adm_r, adm_rp, dt)
+        adm_x = adm_r * (adm_x + adm_v * dt)
+        deflection = adm_x
+        deflection_rate = adm_v
+      else:
+        adm_v = adm_vel(adm_x, adm_v, rotate6(ema - bias, pose_inv(task_rot)), adm_m, adm_d, adm_k, adm_r, adm_rp, dt)
+        adm_x = adm_r * (adm_x + adm_v * dt)
+        deflection = rotate6(adm_x, task_rot)
+        deflection_rate = rotate6(adm_v, task_rot)
+      #ur:end
+      servo_q = get_actual_joint_positions()
+      servo_pose = get_actual_tcp_pose()
+      servo_e = servo_filter(servo_e, pose_err(pose_add(pose(deflection), pose(target)), servo_pose), servo_reset, servo_alpha)
+      servo_reset = False
+      reachable = ur_servol(servo_pose, servo_q, servo_e, ff + deflection_rate, cart_lim, joint_speed, joint_accel_max)
+    elif exec_type == EXEC_YIELD:
+      # zero-stiffness admittance on the force beyond the contact deadband
+      adm_v = adm_vel(adm_x, adm_v, deadband6(ema, contact_force, contact_torque), YIELD_MASS, YIELD_DAMPING, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], yield_r, yield_rp, dt)
+      reachable = ur_speedl(adm_v, cart_lim, joint_speed, joint_accel_max)
+    else:
+      ur_stop(joint_accel_max)
+    #ur:end
+    if override_type == 0 and not reachable:
+      override_type = OVERRIDE_UNREACHABLE
+    #ur:end
+    if override_type != 0:
+      override_steps = override_steps + 1
+    else:
+      override_steps = 0
+    #ur:end
+    write_output_integer_register(OUT_OVERRIDE_STEPS, override_steps)
+    write_output_integer_register(OUT_OVERRIDE_TYPE, override_type)
+    sync()
+  #ur:end
+#ur:end

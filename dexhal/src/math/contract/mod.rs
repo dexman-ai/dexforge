@@ -9,8 +9,9 @@
 //! * [`CoreState`] / [`CoreCommand`] and their zero-copy views — the two
 //!   buffers exchanged every control cycle.
 //! * [`ArmDriver`] — the object-safe control API (`Send`). A driver implements
-//!   the hardware half (`manifest`, `connect`, `disconnect`, `read_state`,
-//!   `write_command`) and hands out its host-side model.
+//!   the hardware half (`manifest`, `connect`, `disconnect`, `read_states`,
+//!   `write_command`) and hands out its host-side model. Drivers run no threads
+//!   or timers; the kernel owns timing ([`Timing`]).
 //! * [`ArmMath`] — that host-side model with the DOF erased
 //!   ([`MAX_DOF`]-padded arrays, `Send`), implemented by every [`Arm`].
 //!
@@ -35,6 +36,17 @@ use crate::math::tolerances::TolerancePolicy;
 /// Maximum degrees of freedom carried by the padded contract types.
 pub const MAX_DOF: usize = 8;
 
+/// The host clock: monotonic seconds on the timebase of Python's
+/// `time.perf_counter()` (`QueryPerformanceCounter` on Windows,
+/// `CLOCK_MONOTONIC` on Linux). The host passes it to a driver at creation
+/// (`dexhal_plugin::perf_counter` is the standard implementation), so that
+/// [`CoreState::receive_time`], [`CoreState::timestamp`],
+/// [`CoreCommand::cmd_timestamp`] (and its echo) and the kernel's own stamps
+/// share one timebase across the plugin boundary. It is a
+/// plain `extern "C"` function pointer: calling it needs no `unsafe`, it is
+/// `Copy + Send + Sync`, and it must be cheap and never block or panic.
+pub type HostClock = extern "C" fn() -> f64;
+
 /// Semantic version of the driver contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContractVersion {
@@ -48,7 +60,7 @@ pub struct ContractVersion {
 /// Contract version implemented by this crate.
 pub const CONTRACT_VERSION: ContractVersion = ContractVersion {
     major: 0,
-    minor: 4,
+    minor: 5,
     patch: 0,
 };
 
@@ -79,6 +91,9 @@ pub enum ArmError {
     BufferTooSmall,
     /// Hardware or transport fault, with a static description.
     Fault(&'static str),
+    /// A blocking [`ArmDriver::read_states`] reached its deadline with no
+    /// new sample.
+    Timeout,
 }
 
 impl From<ModelError> for ArmError {
@@ -545,12 +560,17 @@ fn applied(native: Result<(), ArmError>) -> Result<Applied, ArmError> {
 /// real-time data plane, the configuration plane and the host-side math.
 ///
 /// A driver implements the hardware half (`manifest`, `connect`, `disconnect`,
-/// `read_state`, `write_command`) and hands out its [`Arm`] through
+/// `read_states`, `write_command`) and hands out its [`Arm`] through
 /// [`arm`](Self::arm) / [`arm_mut`](Self::arm_mut); the math and the
 /// configuration fallbacks are then provided. The trait is object-safe.
 ///
-/// `read_state`, `write_command` and the math queries are the data plane and
-/// must not allocate or block.
+/// `read_states`, `write_command` and the math queries are the data plane and
+/// must not allocate; only `read_states` blocks, and only up to its
+/// `deadline`. A driver runs no threads, timers or per-cycle scheduling of
+/// its own: it is transport I/O, and the kernel owns timing (the manifest's
+/// [`Timing`]). A vendor SDK that owns a callback thread is the exception:
+/// its callback pushes into a bounded lock-free queue that `read_states`
+/// drains.
 pub trait ArmDriver: Send {
     /// Static capabilities, read once at boot.
     fn manifest(&self) -> &ArmManifest;
@@ -566,9 +586,26 @@ pub trait ArmDriver: Send {
     /// Stop motion, disable (brakes engaged) and close the transport.
     fn disconnect(&mut self) -> Result<(), ArmError>;
 
-    /// Fill `state_buffer` ([`ArmManifest::state_len`] slots): a [`CoreState`]
-    /// followed by the aux tail. See [`CoreStateViewMut`].
-    fn read_state(&mut self, state_buffer: &mut [f64]) -> Result<(), ArmError>;
+    /// Drain every sample pending in the transport into `buffer`, oldest
+    /// first, as consecutive state records of [`ArmManifest::state_len`]
+    /// slots (a [`CoreState`] followed by the aux tail; see
+    /// [`CoreStateViewMut`]), and return how many were written.
+    ///
+    /// * Lossless: samples beyond the buffer's capacity
+    ///   (`buffer.len() / state_len`) stay pending for the next call. The OS
+    ///   receive buffer (or the SDK queue) is the queue; the driver sizes it at
+    ///   `connect` for seconds of headroom. Samples the transport itself lost
+    ///   are counted in the driver's diagnostics, never dropped silently.
+    /// * `deadline` (host clock, [`HostClock`]): `0` or a time already past
+    ///   is non-blocking and returns `Ok(0)` when nothing is pending.
+    ///   Otherwise the call blocks until at least one new sample arrives, or
+    ///   returns [`ArmError::Timeout`] at the deadline.
+    /// * Each record carries its own [`CoreState::hw_timestamp`]; a batch
+    ///   has no meaningful per-sample arrival time, so `receive_time` is the
+    ///   time the read completed the sample.
+    ///
+    /// A buffer shorter than one record is [`ArmError::BufferTooSmall`].
+    fn read_states(&mut self, buffer: &mut [f64], deadline: f64) -> Result<usize, ArmError>;
 
     /// Execute the [`CoreCommand`] at the front of `cmd_buffer`. See
     /// [`CoreCommandView`].
@@ -577,8 +614,9 @@ pub trait ArmDriver: Send {
     /// infers a mode from which fields are finite. [`ActiveMode::Idle`] means
     /// hold: forward the controller's native hold / stop. A mode the manifest
     /// does not [support](ArmManifest::supports_mode) is
-    /// [`ArmError::NotSupported`]. The driver runs no software watchdog; if
-    /// calls stop, the hardware watchdog armed in `connect` acts.
+    /// [`ArmError::NotSupported`]. The command goes out on the call; the driver
+    /// never waits for or reads state here. The driver runs no software
+    /// watchdog; if calls stop, the hardware watchdog armed in `connect` acts.
     fn write_command(&mut self, cmd_buffer: &[f64]) -> Result<(), ArmError>;
 
     /// The host-side model of this arm.
@@ -948,13 +986,13 @@ mod tests {
         fn disconnect(&mut self) -> Result<(), ArmError> {
             Ok(())
         }
-        fn read_state(&mut self, state_buffer: &mut [f64]) -> Result<(), ArmError> {
-            let mut state = CoreStateViewMut::new(state_buffer)?;
+        fn read_states(&mut self, buffer: &mut [f64], _deadline: f64) -> Result<usize, ArmError> {
+            let mut state = CoreStateViewMut::new(buffer)?;
             state.clear();
             let q = [0.3, -0.8, 1.1, -0.4, 0.7, 0.2];
             state.q()[..6].copy_from_slice(&q);
             *state.tcp_pose() = pose_to_xyz_quat(&self.controller.fk(&q));
-            Ok(())
+            Ok(1)
         }
         fn write_command(&mut self, cmd_buffer: &[f64]) -> Result<(), ArmError> {
             CoreCommandView::new(cmd_buffer).map(|_| ())
@@ -1059,7 +1097,7 @@ mod tests {
         let mut driver = fake_driver();
         let driver: &mut dyn ArmDriver = &mut driver;
         let mut state = [0.0; CoreState::LEN];
-        driver.read_state(&mut state).unwrap();
+        assert_eq!(driver.read_states(&mut state, 0.0), Ok(1));
         assert!(state[6].is_nan());
 
         // The host model is nominal, the controller is calibrated.

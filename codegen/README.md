@@ -20,7 +20,7 @@
    - **Coding Agent Responsibilities:**
      1. Translating the straight-line algebraic blocks of an arm's `ssik` Python IK solver into `#![no_std]`, zero-allocation, bounded-loop Rust (`ik_solver.rs`) wired to `dexhal::math` kernels.
      2. Adapting per-arm helper scripts (`generate_code.py`, `generate_test_data.py`) from the kinematic-family templates when solver-specific constant baking or refinement is required.
-     3. Implementing the `ArmDriver` hardware I/O methods (`connect`, `disconnect`, `read_state`, `write_command`, and optional native configuration hooks) from the OEM hardware API / protocol documentation and `manifest.yaml`.
+     3. Implementing the `ArmDriver` hardware I/O methods (`connect`, `disconnect`, `read_states`, `write_command`, and optional native configuration hooks) from the OEM hardware API / protocol documentation and `manifest.yaml`.
    - **Deterministic Script Responsibilities (No Agent Translation):**
      1. Generating the `ssik` Python artifact (`<arm>_ik.py`) from the URDF and detecting the kinematic solver family.
      2. Compiling symbolic forward kinematics, geometric Jacobian, and Lagrangian rigid-body dynamics (`gravity`, `mass_matrix`, `coriolis`, `inverse_dynamics`) via SymPy (`generate_dynamics.py`).
@@ -37,7 +37,7 @@ Producing a new driver requires three inputs from the OEM (see [`dexhal/README.m
 | :--- | :--- |
 | **1. URDF (`<arm>.urdf`) + `--base` / `--ee` link names** | Defines the nominal kinematic chain (joint axes, origins, types), mechanical position/velocity/effort limits, and per-link `<inertial>` properties (mass, CoM, inertia tensor). |
 | **2. Driver Manifest (`manifest.yaml`)** | Declares static driver capabilities, control loop rate, dispatch/staleness latency cycles, mandatory per-joint velocity/acceleration/effort ratings (and optional jerk limits), supported control modes, native compliance flags, I/O counts, and auxiliary state fields. Validated against `dexhal::math::ArmManifest::from_text` (see [`dexhal/examples/manifest.yaml`](../dexhal/examples/manifest.yaml)). |
-| **3. OEM Hardware API / Protocol Specification** | Vendor SDK headers, wire protocol specification, or register map used by the agent to implement `ArmDriver::{connect, disconnect, read_state, write_command}`, optional native hooks (`set_payload_native`, `set_tcp_offset_native`, `set_gravity_native`), and optional vendor calibration file parsing. |
+| **3. OEM Hardware API / Protocol Specification** | Vendor SDK headers, wire protocol specification, or register map used by the agent to implement `ArmDriver::{connect, disconnect, read_states, write_command}`, optional native hooks (`set_payload_native`, `set_tcp_offset_native`, `set_gravity_native`), and optional vendor calibration file parsing. |
 
 ---
 
@@ -106,7 +106,7 @@ The master agent prompt guides the coding agent through four sequential phases t
    - Ensure `solve()` respects joint limits when `respect_limits == true`, orders solutions nearest-first when `q_seed` is provided, and guards all `acos`/`asin`/`sqrt` domain boundaries without panicking. Joint-lock 7-DOF solvers run the full lock sweep in `solve()` (`ik_all`); the seed only orders the result. Expose the single-solution entry point as `ik_one(target, q_seed, kind, policy)` with `kind: IkKind` (`Fast` or `Near`, default `Fast`); see [`translate_ssik_artifact.md`](translate_ssik_artifact.md) §4 items 7–8.
 2. **Hardware Driver (`driver.rs` & `manifest.yaml`):**
    - Place and validate `manifest.yaml` so `ArmManifest::from_text::<Model, DOF, MAX>(MANIFEST)` succeeds.
-   - Implement `dexhal::math::ArmDriver` (`manifest`, `connect`, `disconnect`, `read_state`, `write_command`, `arm`, `arm_mut`) against the OEM hardware API documentation using zero-copy `CoreStateViewMut` and `CoreCommandView` buffer views.
+   - Implement `dexhal::math::ArmDriver` (`manifest`, `connect`, `disconnect`, `read_states`, `write_command`, `arm`, `arm_mut`) against the OEM hardware API documentation using zero-copy `CoreStateViewMut` and `CoreCommandView` buffer views. `read_states` drains every pending sample as a batch without threads (the OS receive buffer or SDK queue is the queue); set `latency.timing: state_paced` in `manifest.yaml` when the controller samples commands on a fixed cycle.
 
 ### Step 3: Instantiate Per-Arm Codegen Scripts from Templates
 `codegen/scaffold.py` renders the templates in `codegen/templates/` (vendor crate skeleton, `mod.rs`, `driver.rs` stub, `manifest.yaml` draft with URDF velocity / effort limits, `codegen/generate_test_data.py`, `rust/tests/perf.rs` IK/dynamics timing test, and `arm.rs`). Then, using the selected reference arm's `codegen/` directory:

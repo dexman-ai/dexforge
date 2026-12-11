@@ -1,0 +1,8 @@
+################################################################
+## no_op.script
+## Stops and unloads any running script, returning control to the
+## pendant, and resets the contract outputs the driver waits on.
+################################################################
+write_output_integer_register(OUT_CMD_TIMESTAMP_ECHO, -1)
+write_output_integer_register(OUT_CONTRACT_VERSION, 0)
+sleep(0.2)

@@ -43,11 +43,15 @@ impl ArmDriver for Rizon10Driver {
         Err(ArmError::NotSupported)
     }
 
-    fn read_state(&mut self, state_buffer: &mut [f64]) -> Result<(), ArmError> {
-        if state_buffer.len() < self.manifest.state_len() {
+    fn read_states(&mut self, buffer: &mut [f64], _deadline: f64) -> Result<usize, ArmError> {
+        if buffer.len() < self.manifest.state_len() {
             return Err(ArmError::BufferTooSmall);
         }
-        // TODO(agent): fill a `CoreState` from the OEM state and `write_to` the buffer.
+        // TODO(agent): drain every sample pending in the transport, oldest first,
+        // into consecutive `state_len` records (fill a `CoreState` and `write_to`
+        // each); return the count. Block only until `deadline` (host clock; 0 is
+        // non-blocking) when nothing is pending, then `ArmError::Timeout`. No
+        // threads or timers in the driver.
         Err(ArmError::NotSupported)
     }
 

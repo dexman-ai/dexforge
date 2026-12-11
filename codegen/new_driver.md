@@ -16,7 +16,7 @@ Read first: [`README.md`](README.md) (architecture and target layout),
 | `--oem`, `--arm` | Crate `repos/dexforge-<oem>`, module `drivers/<arm>` (snake_case). |
 | URDF + `--base` / `--ee` links | Kinematic chain, limits, `<inertial>` data. |
 | OEM data sheet / manifest values | `control_freq_hz`, `control_modes`, latency cycles, acceleration (and jerk) limits, sensing / native capabilities. |
-| OEM hardware API / protocol spec | `ArmDriver::{connect, disconnect, read_state, write_command}` and optional native hooks. |
+| OEM hardware API / protocol spec | `ArmDriver::{connect, disconnect, read_states, write_command}` and optional native hooks. |
 
 Ask for any missing input rather than inventing hardware facts. Never edit
 `dexhal` and never copy its math into the vendor crate.
@@ -28,6 +28,27 @@ Ask for any missing input rather than inventing hardware facts. Never edit
 - Everything under `drivers/<arm>/` is `#![no_std]`-compatible,
   `#![forbid(unsafe_code)]`, heap-free and bounded-iteration. Host I/O in
   `driver.rs` may use `std` only behind `#[cfg(feature = "std")]`.
+- The driver crate keeps `#![forbid(unsafe_code)]`; never downgrade it to
+  `deny` to make room for FFI. Vendor SDK and OS calls (sockets, `poll`,
+  timers) go in a separate wrapper crate in the vendor repo (e.g.
+  `repos/dexforge-<oem>/io` or `sdk`, a workspace member), which the driver
+  crate depends on behind `feature = "std"`. That crate:
+  - is the only place `unsafe` is allowed; it sets
+    `#![deny(unsafe_op_in_unsafe_fn)]` and
+    `#![warn(clippy::undocumented_unsafe_blocks)]`, and every `unsafe` block
+    has a `// SAFETY:` comment;
+  - exposes only safe functions (no `unsafe fn`, no raw pointers in its API),
+    owns SDK handles and frees them in `Drop`, and returns `Result` for SDK
+    status codes;
+  - wraps every `extern "C"` callback in `catch_unwind` so no panic unwinds
+    into the SDK, and hands callback-thread data to the driver through a
+    bounded queue or a latest-value slot (the driver still reads on its own
+    thread);
+  - implements `Send` / `Sync` for SDK handles only when the SDK documents it;
+  - for C++ SDKs, calls a small `extern "C"` shim built by `build.rs` (`cc`)
+    or uses `cxx`. Raw bindings may live in a `-sys` crate beside it.
+  Prefer declaring the few needed OS functions directly (as
+  `dexhal_plugin`'s clock does) over adding an external crate for them.
 - Use the shared kernels from `dexhal::math` (`ssik_core` subproblems,
   `kinematics`, `postprocess`, `tolerances`, LM refinement). Never reimplement
   subproblem solvers, root finders, refinement, joint wrapping or seed sorting.
@@ -138,7 +159,8 @@ and `nominal_chain()`. Existing files are kept unless `--force`; use
 5. **`driver.rs`**: implement `ArmDriver` from the OEM protocol (see the mock
    driver): reject wrong buffer lengths with `ArmError`, fill `CoreState` via
    the zero-copy views, honour `manifest().control_modes`, and keep sockets /
-   SDK calls behind `feature = "std"`.
+   SDK calls behind `feature = "std"`, with any FFI in the wrapper crate (see
+   Hard rules).
 
 ## Step 4 — generate and verify
 

@@ -1,0 +1,8 @@
+################################################################
+## main.script (variant without gripper)
+## Runs the arm control loop.
+################################################################
+from urcommon import *
+from urcontrol import *
+textmsg("dexforge UR driver active")
+ur_start()

@@ -1,0 +1,230 @@
+ZEROS = [0, 0, 0, 0, 0, 0]
+PI = 3.1415926
+TOLERANCE = 0.0005 # mm or rad (used for both distance and rotation)
+JOINT_TOLERANCE = 0.0002 # rad
+
+# get_inverse_kin_has_solution
+
+################################################################
+## Common functions
+################################################################
+def vec(pose):
+    return [pose[0], pose[1], pose[2], pose[3], pose[4], pose[5]]
+#ur:end
+def pose(vec):
+    return p[vec[0], vec[1], vec[2], vec[3], vec[4], vec[5]]
+#ur:end
+def concat(pos3, rot3):
+    return [pos3[0], pos3[1], pos3[2], rot3[0], rot3[1], rot3[2]]
+#ur:end
+def slice3(vec, start):
+    return [vec[start], vec[start+1], vec[start+2]]
+#ur:end
+def min(vec):
+  i = length(vec) - 1
+  min = vec[i]
+  while i > 0:
+    i = i - 1      
+    if vec[i] <= min:
+      min = vec[i]
+    #ur:end
+  #ur:end  
+  return min
+#ur:end
+def max(vec):
+  i = length(vec) - 1
+  max = vec[i]
+  while i > 0:
+    i = i - 1      
+    if vec[i] >= max:
+      max = vec[i]
+    #ur:end
+  #ur:end  
+  return max
+#ur:end
+def argabsmax(vec):
+    i = length(vec) - 1
+    imax = i
+    max = norm(vec[i])
+    while i > 0:
+      i = i - 1      
+      v = norm(vec[i])
+      if v >= max:
+        max = v
+        imax = i
+      #ur:end
+    #ur:end  
+    return imax
+  #ur:end
+def absmax(vec):
+  return vec[argabsmax(vec)]
+#ur:end
+def any_zero(vec):
+  i = length(vec) - 1
+  while i >= 0:
+    if vec[i] == 0:
+      return True
+    #ur:end
+    i = i - 1      
+  #ur:end  
+  return False
+#ur:end
+def all_zero(vec):
+  i = length(vec) - 1
+  while i >= 0:
+    if vec[i] != 0:
+      return False
+    #ur:end     
+    i = i - 1 
+  #ur:end  
+  return True
+#ur:end
+def all_close_zero(vec, epsilon):
+  i = length(vec) - 1
+  while i >= 0:
+    if norm(vec[i]) > epsilon:
+      return False
+    #ur:end     
+    i = i - 1 
+  #ur:end  
+  return True
+#ur:end
+
+def shortest_angular_path(from, to):
+    diff = to - from
+    if diff > PI:
+        return diff - 2*PI
+    elif diff < -PI:
+        return diff + 2*PI
+    else:
+        return diff
+    #ur:end
+#ur:end
+
+def joints_sub(to, from):
+  vec = to - from
+  # fast path (builtin norm): no element can need wrapping
+  if norm(vec) <= PI:
+    return vec
+  #ur:end
+  vec = to
+  i = length(vec) - 1
+  while i >= 0:
+    vec[i] = shortest_angular_path(from[i], to[i])
+    i = i - 1
+  #ur:end
+  return vec
+#ur:end
+
+## Whether flag bit `bit` (1, 2, 4, ...) is set in a non-negative int
+def bit_set(value, bit):
+  if value < 0:
+    return False
+  #ur:end
+  return floor(value / bit) % 2 == 1
+#ur:end
+
+## Rotation-only pose from a rotation vector
+def rot_pose(rv):
+  return p[0, 0, 0, rv[0], rv[1], rv[2]]
+#ur:end
+
+## Rotates the linear and angular parts of a 6-vector by the rotation of pose r
+def rotate6(values, r):
+  f = pose_trans(r, p[values[0], values[1], values[2], 0, 0, 0])
+  m = pose_trans(r, p[values[3], values[4], values[5], 0, 0, 0])
+  return [f[0], f[1], f[2], m[0], m[1], m[2]]
+#ur:end
+
+## Scales v uniformly so that every |v[i]| <= limits[i] (limits > 0)
+def scale_to_limits(values, limits):
+  # fast path (builtin norm): within limits on every axis
+  if norm(values / limits) <= 1:
+    return values
+  #ur:end
+  s = 1.0
+  i = 0
+  while i < 6:
+    mag = norm(values[i])
+    if mag * s > limits[i]:
+      s = limits[i] / mag
+    #ur:end
+    i = i + 1
+  #ur:end
+  return values * s
+#ur:end
+
+## Limits the linear and angular parts of a twist independently
+## (lim = [linear speed, linear accel, rotational speed, rotational accel])
+def clamp_twist(tw, lim):
+  lin = slice3(tw, 0)
+  ang = slice3(tw, 3)
+  if norm(lin) > lim[0]:
+    lin = normalize(lin) * lim[0]
+  #ur:end
+  if norm(ang) > lim[2]:
+    ang = normalize(ang) * lim[2]
+  #ur:end
+  return concat(lin, ang)
+#ur:end
+
+## Per-axis threshold check: thresholds <= 0 disable the axis
+def exceeds(w, thresholds):
+  i = 0
+  while i < 6:
+    if thresholds[i] > 0 and norm(w[i]) > thresholds[i]:
+      return True
+    #ur:end
+    i = i + 1
+  #ur:end
+  return False
+#ur:end
+
+## Radial deadband on the linear and angular parts
+def deadband6(w, force, torque):
+  lin = slice3(w, 0)
+  ang = slice3(w, 3)
+  n = norm(lin)
+  if n <= force:
+    lin = [0.0, 0.0, 0.0]
+  else:
+    lin = lin * ((n - force) / n)
+  #ur:end
+  n = norm(ang)
+  if n <= torque:
+    ang = [0.0, 0.0, 0.0]
+  else:
+    ang = ang * ((n - torque) / n)
+  #ur:end
+  return concat(lin, ang)
+#ur:end
+
+## Cubic Hermite segment from 0 (velocity v0) to x1 (velocity v1) over dur,
+## evaluated t after its start: hermite_x is the position, hermite_v the
+## velocity. Past the end it extrapolates with v1 for at most one more segment
+## duration, then holds. Element-wise list arithmetic only (cycle budget).
+def hermite_x(x1, v0, v1, dur, t):
+  if t >= dur:
+    past = t - dur
+    if past > dur:
+      past = dur
+    #ur:end
+    return x1 + v1 * past
+  #ur:end
+  s = t / dur
+  s2 = s * s
+  s3 = s2 * s
+  return v0 * ((s3 - 2 * s2 + s) * dur) + x1 * (3 * s2 - 2 * s3) + v1 * ((s3 - s2) * dur)
+#ur:end
+
+def hermite_v(x1, v0, v1, dur, t):
+  if t >= dur:
+    if t - dur > dur:
+      return [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    #ur:end
+    return v1
+  #ur:end
+  s = t / dur
+  s2 = s * s
+  return v0 * (3 * s2 - 4 * s + 1) + x1 * ((6 * s - 6 * s2) / dur) + v1 * (3 * s2 - 2 * s)
+#ur:end

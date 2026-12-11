@@ -1,6 +1,6 @@
 """SimDriver: a simulated arm behind the dexhal driver contract, backed by MuJoCo.
 
-It stands in for a real driver. A client calls ``write_command`` / ``read_state``
+It stands in for a real driver. A client calls ``write_command`` / ``read_states``
 with the same flat ``f64`` buffers a real driver uses (layouts and lengths come
 from the compiled ``dexforge_<oem>`` bindings, never hard-coded here). All arm
 math is our generated code (IK, FK, gravity, mass matrix); only the hardware side
@@ -84,7 +84,7 @@ _MODE_TARGET = {"joint_pos": "target_q", "joint_vel": "target_qd", "cartesian_po
 
 
 class SimDriver:
-    """Simulated driver. Use ``connect()``, then ``write_command`` / ``read_state``."""
+    """Simulated driver. Use ``connect()``, then ``write_command`` / ``read_states``."""
 
     def __init__(
         self,
@@ -236,8 +236,10 @@ class SimDriver:
             raise ValueError(f"{_MODE_TARGET[name]} must be finite in control mode {name!r}")
         return name
 
-    def read_state(self, buf) -> None:
-        """Fill ``buf`` (``CoreState`` layout) with the most recent completed cycle's state."""
+    def read_states(self, buf, deadline: float = 0.0) -> int:
+        """Write the most recent completed cycle's state (``CoreState`` layout) as one
+        record and return 1. The simulator keeps no per-cycle backlog, so it never
+        blocks and ``deadline`` is unused."""
         n = self._manifest["state_len"]
         if len(buf) < n:
             raise ValueError(f"state buffer too small: {len(buf)} < {n}")
@@ -249,6 +251,7 @@ class SimDriver:
         if self._sim_error:  # the loop died: report it instead of a healthy, frozen state
             off, _ = self._state_layout["fault_code"]
             buf[off] = FAULT_SIM_ERROR
+        return 1
 
     def clear_faults(self) -> None:
         """Clear the latched fault and drop the command that caused it (latched and in flight).
@@ -439,7 +442,7 @@ class SimDriver:
         put("qd", d.qvel[: self.dof])
         put("torques", self._tau)
         put("tcp_pose", self._math.fk_pose(q.tolist()))
-        put("timestamp", self._time)
+        put("hw_timestamp", self._time)
         put("robot_mode", ROBOT_MODE_RUNNING)
         put("fault_code", self._fault)
         return buf

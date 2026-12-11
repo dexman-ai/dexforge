@@ -81,7 +81,7 @@ the measured effect of those changes is <= 1.6e-5 on FK and <= 4.3e-6 N*m on the
 ## What is not done
 
 * **Hardware I/O.** `So101Driver` has the manifest and buffer contract, but `connect`,
-  `read_state` and `write_command` return `ArmError::NotSupported`. The real arm is Feetech
+  `read_states` and `write_command` return `ArmError::NotSupported`. The real arm is Feetech
   STS3215 servos on a serial bus, normally driven from Python by LeRobot; no Rust driver exists.
   The MuJoCo simulator (`tools/sim.py --arm so101`) implements the same contract instead.
 * **Manifest values.** `limits.velocity` / `limits.effort` are the URDF's CAD placeholders

@@ -27,9 +27,12 @@ def _q():
 
 def test_layout_is_contiguous_and_matches_manifest(arm, arm_name):
     m = arm.manifest()
-    for layout, total in ((ur.state_layout(), m["state_len"]), (ur.command_layout(), m["command_len"])):
+    for layout, total, aux_ok in (
+        (ur.state_layout(), m["state_len"], True),  # state carries the driver's aux tail
+        (ur.command_layout(), m["command_len"], False),
+    ):
         n = layout.pop("len")
-        assert n == total  # no aux tail
+        assert n <= total if aux_ok else n == total
         spans = sorted(layout.values())
         pos = 0
         for off, length in spans:

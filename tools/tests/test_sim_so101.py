@@ -263,7 +263,7 @@ def drv():
 
 def state(d):
     buf = np.full(d.manifest()["state_len"], np.nan)
-    d.read_state(buf)
+    d.read_states(buf)
     lay = lr.state_layout()
     return buf, lambda name: buf[lay[name][0] : lay[name][0] + lay[name][1]]
 

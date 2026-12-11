@@ -4,8 +4,8 @@ use core::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use dexhal::math::{
-    Applied, ArmDriver, ArmError, ArmMath, CalibrationData, DynamicsState, CONTRACT_VERSION,
-    MAX_DOF,
+    Applied, ArmDriver, ArmError, ArmMath, CalibrationData, DynamicsState, HostClock,
+    CONTRACT_VERSION, MAX_DOF,
 };
 
 use crate::{
@@ -16,8 +16,9 @@ use crate::{
 /// A driver that can be exported with [`export_plugin!`](crate::export_plugin).
 pub trait PluginDriver: ArmDriver + Sized + 'static {
     /// Build the driver from an opaque, driver-defined configuration blob
-    /// (e.g. UTF-8 text with the controller address).
-    fn create(config: &[u8]) -> Result<Self, ArmError>;
+    /// (e.g. UTF-8 text with the controller address). `clock` is the host's
+    /// [`HostClock`]; the driver stamps every host-side time with it.
+    fn create(config: &[u8], clock: HostClock) -> Result<Self, ArmError>;
 
     /// An independent host-side model of the same arm, for a thread other
     /// than the one driving the hardware.
@@ -105,12 +106,13 @@ fn applied_code(side: Applied) -> u8 {
 unsafe extern "C" fn driver_create<T: PluginDriver>(
     config: *const u8,
     len: usize,
+    clock: HostClock,
     out: *mut *mut c_void,
 ) -> FfiResult {
     guard(|| {
         // SAFETY: the host passes a valid config slice and out pointer.
         let config = unsafe { slice(config, len) };
-        let boxed = Box::new(T::create(config)?);
+        let boxed = Box::new(T::create(config, clock)?);
         unsafe { out.write(Box::into_raw(boxed).cast()) };
         Ok(())
     })
@@ -145,13 +147,20 @@ unsafe extern "C" fn disconnect<T: PluginDriver>(d: *mut c_void) -> FfiResult {
     guard(|| unsafe { driver::<T>(d) }.disconnect())
 }
 
-unsafe extern "C" fn read_state<T: PluginDriver>(
+unsafe extern "C" fn read_states<T: PluginDriver>(
     d: *mut c_void,
     buf: *mut f64,
     len: usize,
+    deadline: f64,
+    out_n: *mut usize,
 ) -> FfiResult {
-    // SAFETY: live handle and a buffer valid for `len` writes.
-    guard(|| unsafe { driver::<T>(d).read_state(slice_mut(buf, len)) })
+    guard(|| {
+        // SAFETY: live handle, a buffer valid for `len` writes and a valid
+        // out pointer.
+        let n = unsafe { driver::<T>(d).read_states(slice_mut(buf, len), deadline) }?;
+        unsafe { out_n.write(n) };
+        Ok(())
+    })
 }
 
 unsafe extern "C" fn write_command<T: PluginDriver>(
@@ -531,7 +540,7 @@ pub const fn vtable<T: PluginDriver>() -> PluginVTable {
         driver_manifest: driver_manifest::<T>,
         connect: connect::<T>,
         disconnect: disconnect::<T>,
-        read_state: read_state::<T>,
+        read_states: read_states::<T>,
         write_command: write_command::<T>,
         set_payload: set_payload::<T>,
         set_tcp_offset: set_tcp_offset::<T>,
