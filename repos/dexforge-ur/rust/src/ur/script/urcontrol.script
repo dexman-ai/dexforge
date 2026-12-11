@@ -182,11 +182,28 @@ def ik_move(goal, q, joint_speed, accel):
   return False
 #ur:end
 
-## Joint servo with velocity feedforward: v = ff + corr(target - q) (D5)
+## Low-pass (EMA, coefficient alpha) of the servo position error, so that
+## measurement noise and structural vibration are not fed back at the full
+## servo gain (D5); reset: start from e
+def servo_filter(ef, e, reset, alpha):
+  if reset:
+    return e
+  #ur:end
+  return ef + (e - ef) * alpha
+#ur:end
+
+## Cartesian servo error from `current` to `target` in base axes:
+## [translation, rotation vector of target * inv(current)]
+def pose_err(target, current):
+  r = pose_trans(target, pose_inv(current))
+  return [target[0] - current[0], target[1] - current[1], target[2] - current[2], r[3], r[4], r[5]]
+#ur:end
+
+## Joint servo with velocity feedforward: v = ff + corr(e), e the filtered
+## error target - q (D5)
 ## lin = 2 a / SERVO_GAIN^2 per joint: below that error the correction is in
 ## its linear region for every joint and needs no per-joint loop
-def ur_servoj(target, ff, joint_speed, joint_accel, accel, lin):
-  e = joints_sub(target, get_actual_joint_positions())
+def ur_servoj(e, ff, joint_speed, joint_accel, accel, lin):
   if norm(e / lin) <= 1:
     vel = ff + e * SERVO_GAIN
   else:
@@ -200,43 +217,37 @@ def ur_servoj(target, ff, joint_speed, joint_accel, accel, lin):
   ur_move(accel, scale_to_limits(vel, joint_speed))
 #ur:end
 
-## Cartesian servo with twist feedforward (D3, D5): the step is the
-## feedforward displacement added to a correction from the actual pose towards
-## the target (blend weight <= 1). Only the correction is blended, so an error
-## in one component never scales the other's feedforward; translation and
-## rotation speed are limited independently. qnear = q, joint wrap.
+## Correction velocity (3-vector) along the error e: corr(|e|), at most the
+## speed left beside the feedforward ff and at most |e| in one cycle
+def servo_step(e, ff, speed, acc):
+  mag = norm(e)
+  if mag <= 0:
+    return [0.0, 0.0, 0.0]
+  #ur:end
+  s = servo_corr(mag, acc)
+  room = speed - norm(ff)
+  if s > room:
+    s = room
+  #ur:end
+  if s * TIME_SLICE > mag:
+    s = mag / TIME_SLICE
+  #ur:end
+  if s <= 0:
+    return [0.0, 0.0, 0.0]
+  #ur:end
+  return e * (s / mag)
+#ur:end
+
+## Cartesian servo with twist feedforward (D3, D5): one-cycle step from the
+## actual pose `current` (joints q) of (ff + correction) * TIME_SLICE, the
+## correction from the filtered error e (pose_err). Translation and rotation
+## are corrected and limited independently, so an error in one never scales
+## the other's feedforward. qnear = q, joint wrap.
 ## Returns False when the step is unreachable (ik_move)
-def ur_servol(target, ff, lim, joint_speed, accel):
-  q = get_actual_joint_positions()
-  current = get_actual_tcp_pose()
-  dist = point_dist(current, target)
-  rel = pose_trans(pose_inv(current), target)
-  angle = norm([rel[3], rel[4], rel[5]])
-  w = 1.0
-  if dist > 0.000001:
-    s = servo_corr(dist, lim[1])
-    room = lim[0] - norm(slice3(ff, 0))
-    if s > room:
-      s = room
-    #ur:end
-    if s * TIME_SLICE / dist < w:
-      w = s * TIME_SLICE / dist
-    #ur:end
-  #ur:end
-  if angle > 0.000001:
-    s = servo_corr(angle, lim[3])
-    room = lim[2] - norm(slice3(ff, 3))
-    if s > room:
-      s = room
-    #ur:end
-    if s * TIME_SLICE / angle < w:
-      w = s * TIME_SLICE / angle
-    #ur:end
-  #ur:end
-  if w < 0:
-    w = 0.0
-  #ur:end
-  waypoint = pose_add(p[ff[0] * TIME_SLICE, ff[1] * TIME_SLICE, ff[2] * TIME_SLICE, ff[3] * TIME_SLICE, ff[4] * TIME_SLICE, ff[5] * TIME_SLICE], interpolate_pose(current, target, w))
+def ur_servol(current, q, e, ff, lim, joint_speed, accel):
+  lin = servo_step(slice3(e, 0), slice3(ff, 0), lim[0], lim[1])
+  rot = servo_step(slice3(e, 3), slice3(ff, 3), lim[2], lim[3])
+  waypoint = pose_add(p[(ff[0] + lin[0]) * TIME_SLICE, (ff[1] + lin[1]) * TIME_SLICE, (ff[2] + lin[2]) * TIME_SLICE, (ff[3] + rot[0]) * TIME_SLICE, (ff[4] + rot[1]) * TIME_SLICE, (ff[5] + rot[2]) * TIME_SLICE], current)
   return ik_move(waypoint, q, joint_speed, accel)
 #ur:end
 
@@ -272,6 +283,10 @@ def ur_start():
   joint_accel = DEFAULT_JOINT_ACCEL
   joint_accel_max = max(joint_accel)
   servo_lin = joint_accel * (2 / (SERVO_GAIN * SERVO_GAIN))
+  # filtered servo error (joint or Cartesian, by mode); reset on mode change
+  servo_alpha = ema_alpha(SERVO_FILTER_TAU)
+  servo_e = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  servo_reset = True
   cart_lim = [DEFAULT_LINEAR_SPEED, DEFAULT_LINEAR_ACCEL, DEFAULT_ROTATIONAL_SPEED, DEFAULT_ROTATIONAL_ACCEL]
   injected = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
   tare_pending = 0
@@ -576,6 +591,7 @@ def ur_start():
     if exec_type != prev_exec:
       adm_x = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
       adm_v = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+      servo_reset = True
     #ur:end
     prev_exec = exec_type
 
@@ -618,9 +634,15 @@ def ur_start():
     elif exec_type == CMD_SPEEDL:
       reachable = ur_speedl(target, cart_lim, joint_speed, joint_accel_max)
     elif exec_type == CMD_SERVO_J:
-      ur_servoj(target, ff, joint_speed, joint_accel, joint_accel_max, servo_lin)
+      servo_e = servo_filter(servo_e, joints_sub(target, get_actual_joint_positions()), servo_reset, servo_alpha)
+      servo_reset = False
+      ur_servoj(servo_e, ff, joint_speed, joint_accel, joint_accel_max, servo_lin)
     elif exec_type == CMD_SERVO_L:
-      reachable = ur_servol(pose(target), ff, cart_lim, joint_speed, joint_accel_max)
+      servo_q = get_actual_joint_positions()
+      servo_pose = get_actual_tcp_pose()
+      servo_e = servo_filter(servo_e, pose_err(pose(target), servo_pose), servo_reset, servo_alpha)
+      servo_reset = False
+      reachable = ur_servol(servo_pose, servo_q, servo_e, ff, cart_lim, joint_speed, joint_accel_max)
     elif exec_type == CMD_WRENCH:
       # K = 0 admittance driven by (wrench - bias), both in base axes,
       # integrated in the task frame
@@ -640,7 +662,11 @@ def ur_start():
         deflection = rotate6(adm_x, task_rot)
         deflection_rate = rotate6(adm_v, task_rot)
       #ur:end
-      reachable = ur_servol(pose_add(pose(deflection), pose(target)), ff + deflection_rate, cart_lim, joint_speed, joint_accel_max)
+      servo_q = get_actual_joint_positions()
+      servo_pose = get_actual_tcp_pose()
+      servo_e = servo_filter(servo_e, pose_err(pose_add(pose(deflection), pose(target)), servo_pose), servo_reset, servo_alpha)
+      servo_reset = False
+      reachable = ur_servol(servo_pose, servo_q, servo_e, ff + deflection_rate, cart_lim, joint_speed, joint_accel_max)
     elif exec_type == EXEC_YIELD:
       # zero-stiffness admittance on the force beyond the contact deadband
       adm_v = adm_vel(adm_x, adm_v, deadband6(ema, contact_force, contact_torque), YIELD_MASS, YIELD_DAMPING, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], yield_r, yield_rp, dt)

@@ -247,7 +247,7 @@ One script supports both. The deployment picks the mode with manifest `control_f
   - zero IK cost while compliance is off
 - **Both servos stay.**
   - Joint servo (30): used without Cartesian compliance.
-  - Cartesian servo (31): `get_inverse_kin` with `qnear = q`, joint wrap, the feedforward step plus a correction blended (weight at most 1) from the actual pose, so an error in rotation never scales the translation feedforward or vice versa, and rotation speed limited independently of translation. The kernel sends it while Cartesian compliance is active.
+  - Cartesian servo (31): `get_inverse_kin` with `qnear = q`, joint wrap, a one-cycle step from the actual pose of feedforward plus correction (D5), with translation and rotation corrected and speed-limited independently, so an error in one never scales the other's feedforward. The kernel sends it while Cartesian compliance is active.
 - **No joint-only script.**
 
 **D4. Never use UR `force_mode()`.**
@@ -258,6 +258,7 @@ One script supports both. The deployment picks the mode with manifest `control_f
 
 **D5. Servo law with feedforward.**
 - **Law.** `v = target_qd + corr(target_q − q)`, where `corr` is the `sqrt(a·e)` law with a linear region near zero, capped by the acceleration limit.
+- **Filtered error.** `corr` acts on an EMA of the error (vendor `servo_filter_tau`, default 10 ms; reset on a mode change). Unfiltered, the measured position's sensor noise and the arm's own ~60 Hz vibration fed back at the full gain (`servo_gain`, default 20) and kept the arm vibrating in every position mode. The feedforward does the tracking, so the filter adds no lag to a smooth reference. The Cartesian servo applies the same law to translation and rotation separately (D3).
 - **Why feedforward.** Without it, a ramp at speed `v` lags by `v²/a` (about 0.2 rad at 1 rad/s and 5 rad/s²). That breaks the kernel's fixed-delay assumption, shows up as tracking error, and gives a false residual.
 
 **D6. Multi-arm timing.**
@@ -486,7 +487,7 @@ Outputs: doubles
 - **Integer timestamp** [r6]. Read `cmd_timestamp` from input int 24 and echo it to output int 24. Do the wrap-safe difference (C1). `no_op.script` resets the echo to −1.
 - **Watchdog.** Key it on the change of `cmd_timestamp` (D7).
 - **Joint servo (30).** Feedforward (D5); keep `joints_sub` wrap handling.
-- **Cartesian servo (31).** Twist feedforward, `qnear = q`, joint wrap, a blend weight clamped to at most 1, and independent rotation limiting (D3).
+- **Cartesian servo (31).** Twist feedforward, `qnear = q`, joint wrap, and independent translation and rotation correction and limiting (D3, D5).
 - **Waypoint mode.** A one-segment Hermite buffer, selected by an injected constant (D1).
 - **Wrench (40) and admittance (50).** Speed-control path only, never `force_mode()` (D2, D4).
 - **Force pipeline.** Raw `get_tcp_force()` → per-axis EMA → rotate into the reflex frame (block 2) → per-axis threshold (double 42–47 of the motion command) → latched action (C3).

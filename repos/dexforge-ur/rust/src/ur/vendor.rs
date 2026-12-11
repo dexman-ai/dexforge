@@ -41,6 +41,9 @@ pub struct UrConfig {
     pub standstill_eps: f64,
     /// Slope of the linear region of the servo correction (1/s, D5).   
     pub servo_gain: f64,
+    /// EMA time constant of the servo position error (s, D5; 0: off). Keeps
+    /// sensor noise and arm vibration out of the servo correction.
+    pub servo_filter_tau: f64,
     /// Admittance defaults until a block 3 arrives (kg, kg·m²; N·s/m, N·m·s/rad).
     pub admittance_mass: [f64; 6],
     pub admittance_damping: [f64; 6],
@@ -68,6 +71,7 @@ impl UrConfig {
         safety_torque: 50.0,
         standstill_eps: 0.001,
         servo_gain: 20.0,
+        servo_filter_tau: 0.01,
         admittance_mass: [10.0, 10.0, 10.0, 0.5, 0.5, 0.5],
         admittance_damping: [200.0, 200.0, 200.0, 10.0, 10.0, 10.0],
         yield_mass: [5.0, 5.0, 5.0, 0.2, 0.2, 0.2],
@@ -212,6 +216,10 @@ pub fn parse(body: &str, first_line: usize) -> Result<UrConfig, VendorError> {
                 .is_some(),
             "servo_gain" => positive(parse_f64(value))
                 .map(|v| c.servo_gain = v)
+                .is_some(),
+            "servo_filter_tau" => parse_f64(value)
+                .filter(|v| *v >= 0.0)
+                .map(|v| c.servo_filter_tau = v)
                 .is_some(),
             "admittance_mass" => non_negative(parse_list(value))
                 .map(|v| c.admittance_mass = v)

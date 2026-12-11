@@ -68,11 +68,12 @@ pub fn constants(p: &ScriptParams) -> String {
     }
     let v = &p.vendor;
     let b = |x: bool| if x { "True" } else { "False" };
-    let floats: [(&str, f64); 11] = [
+    let floats: [(&str, f64); 12] = [
         ("TIME_SLICE", p.time_slice),
         ("WAYPOINT_PERIOD", p.waypoint_period),
         ("STANDSTILL_EPS", v.standstill_eps),
         ("SERVO_GAIN", v.servo_gain),
+        ("SERVO_FILTER_TAU", v.servo_filter_tau),
         ("DEFAULT_FILTER_TAU", v.native_filter_tau),
         ("DEFAULT_CONTACT_FORCE", v.contact_force),
         ("DEFAULT_CONTACT_TORQUE", v.contact_torque),

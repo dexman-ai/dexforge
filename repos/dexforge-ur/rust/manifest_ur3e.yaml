@@ -77,4 +77,5 @@ ur:
   safety_torque: 50.0         # N*m
   standstill_eps: 0.001       # rad/s
   disconnect_power_off: false
-  servo_gain: 5
+  servo_gain: 10              # tracking gain. 10 means 100ms to correct an unexpected error (e.g. a bump), while 20 would be 50ms. higher gain introduces more vibration.
+  servo_filter_tau: 0.01      # sec, EMA smoothing of position error to reduce vibration
