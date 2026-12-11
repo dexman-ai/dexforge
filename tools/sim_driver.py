@@ -62,7 +62,8 @@ _ARMS = {
 # PD natural frequency (rad/s) of the tracking controller, per arm; 30 unless listed.
 _DEFAULT_WN = {"so101": 20.0}
 
-# Arms whose tracking controller uses the full mass matrix (computed torque) instead of its diagonal.
+# Arms whose tracking controller is computed torque (the full mass matrix and the Coriolis term) instead of
+# diagonal-mass gains.
 # Diagonal-mass gains ignore the inertial coupling between joints, which is mild for the UR arms at
 # their 500 Hz but is not for the light SO-101 at 100 Hz: with them 8 of 30 random workspace targets
 # never settled at 8 rad/s (5 of 30 even at 4 rad/s), while computed torque settled all of them at
@@ -321,14 +322,7 @@ class SimDriver:
             # otherwise a stale ``qd_ref`` keeps feeding the PD loop a velocity the arm cannot follow)
             self._advance(np.zeros(self.dof))
 
-        g = np.array(self._math.gravity(q.tolist()))
-        mass = np.array(self._math.mass_matrix(q.tolist()))
-        e, ed = self._q_ref - q, self._qd_ref - qd
-        accel = self._wn**2 * e + 2.0 * self._zeta * self._wn * ed
-        # diagonal-mass gains (the UR arms), or computed torque with the full mass matrix, which
-        # decouples the joints so the gains do not depend on the configuration's inertial coupling
-        tau = g + (mass @ accel if self._full_mass else np.diag(mass) * accel)
-        tau = np.clip(tau, -self._effort, self._effort)
+        tau = np.clip(self._control_torque(q, qd), -self._effort, self._effort)
         d.ctrl[: self.dof] = tau
         with self.physics_lock:
             for _ in range(self._substeps):
@@ -340,6 +334,23 @@ class SimDriver:
             if self._fault_epoch == epoch:  # a clear_faults() during this cycle wins over its stale result
                 self._fault = fault
             self._state_queue.append(self._make_state())
+
+    def _control_torque(self, q: np.ndarray, qd: np.ndarray) -> np.ndarray:
+        """Joint torque (before the effort clip) for the tracking error against ``q_ref`` / ``qd_ref``.
+
+        The PD law asks for the acceleration ``wn^2 e + 2 zeta wn ed``. Diagonal-mass gains (the UR arms)
+        scale it by each joint's own inertia. Computed torque (``_FULL_MASS_CONTROL``) is the inverse
+        dynamics at that acceleration, ``M(q) accel + C(q, qd) qd + g(q)``: the mass matrix and the
+        Coriolis / centrifugal term cancel the coupling between joints, so a moving arm follows the
+        requested acceleration (with zero tracking error it holds ``g + C``, not ``g``)."""
+        g = np.array(self._math.gravity(q.tolist()))
+        mass = np.array(self._math.mass_matrix(q.tolist()))
+        e, ed = self._q_ref - q, self._qd_ref - qd
+        accel = self._wn**2 * e + 2.0 * self._zeta * self._wn * ed
+        if self._full_mass:
+            coriolis = np.array(self._math.coriolis(q.tolist(), qd.tolist()))
+            return g + coriolis + mass @ accel
+        return g + np.diag(mass) * accel
 
     def _update_reference(self, cmd: np.ndarray) -> float:
         """Advance ``q_ref`` / ``qd_ref`` for the applied command; return the fault code."""

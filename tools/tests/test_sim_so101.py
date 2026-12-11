@@ -511,6 +511,27 @@ def test_the_default_controller_is_computed_torque():
     assert not S.SimDriver("ur5")._full_mass  # the UR arms keep their diagonal-mass gains
 
 
+def test_computed_torque_includes_the_coriolis_term():
+    """Regression: the torque was g + M accel, which leaves the Coriolis / centrifugal torque
+    uncompensated, so a moving arm stayed coupled even with zero tracking error."""
+    d = S.SimDriver(ARM)
+    d.connect()
+    q = np.array([0.3, -0.4, 0.5, -0.2, 0.1])
+    qd = np.array([1.0, -0.8, 0.6, 0.9, -0.5])
+    c = np.array(d._math.coriolis(q.tolist(), qd.tolist()))
+    assert np.abs(c).max() > 1e-3, "the case must be one where the term matters"
+    # zero tracking error while moving: holding the motion takes g + C, not g
+    d._q_ref, d._qd_ref = q.copy(), qd.copy()
+    zero = [0.0] * DOF
+    assert np.allclose(d._control_torque(q, qd), d._math.inverse_dynamics(q.tolist(), qd.tolist(), zero), atol=1e-9)
+    # off the reference: the inverse dynamics at the PD acceleration
+    d._q_ref, d._qd_ref = q + 0.05, qd * 0.5
+    accel = d._wn**2 * (d._q_ref - q) + 2.0 * d._zeta * d._wn * (d._qd_ref - qd)
+    expected = d._math.inverse_dynamics(q.tolist(), qd.tolist(), accel.tolist())
+    assert np.allclose(d._control_torque(q, qd), expected, atol=1e-7)
+    d.disconnect()
+
+
 def test_sim_entry_point_demo_passes_headless(capsys):
     import sim
 

@@ -221,8 +221,9 @@ poses, not what a robot client sends.
     property). A command that misses by more raises `FAULT_IK_NO_SOLUTION` and holds, as before. `ik_tolerance=None`
     restores exact-only behaviour. The achieved pose is in `tcp_pose`; the sim does not fault for a miss that is
     within tolerance. The UR arms are unaffected (they reach every pose in their workspace).
-  - **100 Hz manifest** (assumed, not a measured controller rate). Tracking uses computed torque with the full mass
-    matrix (`sim_driver._FULL_MASS_CONTROL`) at 20 rad/s (`_DEFAULT_WN`). The UR arms' diagonal-mass PD does not work
+  - **100 Hz manifest** (assumed, not a measured controller rate). Tracking uses computed torque (the full mass
+    matrix plus the Coriolis / centrifugal term, i.e. inverse dynamics at the PD acceleration;
+    `sim_driver._FULL_MASS_CONTROL`) at 20 rad/s (`_DEFAULT_WN`). The UR arms' diagonal-mass PD does not work
     here: with it 8 of 30 random workspace targets never settled at 8 rad/s (5 of 30 even at 4), because it ignores the
     coupling between joints. Computed torque settled all 30 at every frequency tried up to 30 rad/s.
   - **Manifest limits are placeholders**: velocity / effort are the CAD export's 10 rad/s and 10 N*m, not STS3215
