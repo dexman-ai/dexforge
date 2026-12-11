@@ -1,0 +1,51 @@
+//! Five-joint SO-ARM101 (the physical arm; gripper jaw excluded), a standalone five-joint model.
+//!
+//! `generated_dynamics.rs` and `generated_kinematics.rs` are generated from `so101.urdf` by
+//! `codegen/generate_dynamics.py` (the chain comes from `codegen/make_chain.py`); `model.rs`
+//! (numeric IK on top of them), `arm.rs` and `driver.rs` are hand-written. The test data is
+//! generated too and is independent of the code under test: `dynamics_test_data.*` is Pinocchio on
+//! `so101.urdf` (`codegen/generate_dynamics_test_data.py`), and `reference_data.*` is Pinocchio on
+//! the *unmodified* upstream URDF (`codegen/generate_reference_data.py`).
+
+pub mod arm;
+pub mod driver;
+pub mod generated_dynamics;
+pub mod generated_kinematics;
+pub mod model;
+
+/// The entry points every arm module exposes (`fk`, `solve`, `TolerancePolicy`), so generic
+/// consumers such as the simulator bindings treat this arm like the scaffolded ones. `solve`
+/// ignores `allow_refinement`: the five real joints are always polished.
+pub mod ik_solver {
+    use dexhal::math::Pose;
+    pub use dexhal::math::TolerancePolicy;
+
+    pub use super::model::{fk, DOF, MAX_SOLUTIONS};
+
+    /// See [`super::model::solve`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn solve(
+        target: &Pose,
+        max_solutions: Option<usize>,
+        q_seed: Option<&[f64; DOF]>,
+        respect_limits: bool,
+        _allow_refinement: bool,
+        policy: TolerancePolicy,
+        refinement_max_iters: usize,
+    ) -> [Option<[f64; DOF]>; MAX_SOLUTIONS] {
+        super::model::solve(
+            target,
+            max_solutions,
+            q_seed,
+            respect_limits,
+            policy,
+            refinement_max_iters,
+        )
+    }
+}
+
+pub use arm::{So101, DOF, MAX_SOLUTIONS};
+pub use driver::{So101Driver, MANIFEST};
+
+#[cfg(test)]
+mod dynamics_parity;
