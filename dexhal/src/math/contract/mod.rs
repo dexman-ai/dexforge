@@ -699,6 +699,14 @@ pub trait ArmDriver: Send {
         Err(ArmError::NotSupported)
     }
 
+    /// Zero the force/torque sensor in the robot controller, if it has one,
+    /// at standstill. The controller's own uses of the wrench (native
+    /// admittance, native reflexes) then read zero here too; the host's bias
+    /// alone would leave them with the offset. `NotSupported`: the host tares.
+    fn tare_wrench_native(&mut self) -> Result<(), ArmError> {
+        Err(ArmError::NotSupported)
+    }
+
     /// Escape hatch for vendor features outside the contract (e.g. manual
     /// brake release during commissioning).
     ///

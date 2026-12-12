@@ -241,7 +241,8 @@ fn ursim_end_to_end() {
         .expect("inject");
     let s = rig.run(0.3, |_, _| joint_vel([0.0, 0.0, 0.0, 0.0, 0.0, 0.1]));
     println!("safety: fired {} qd {:.4}", s.native_reflex_fired, s.qd[5]);
-    assert_eq!(s.native_reflex_fired, 2.0);
+    assert_eq!(s.native_reflex_fired, 1.0);
+    assert_eq!(s.override_code, 2.0, "a safety reflex, not a commanded one");
     rig.vendor("test_wrench", &f64s(&[0.0; 6]))
         .expect("clear injection");
     rig.idle(0.2);
@@ -267,13 +268,13 @@ fn ursim_end_to_end() {
     assert_eq!(s.native_reflex_fired, 0.0);
     assert!(max_abs(&s.qd[..6]) < 1e-3);
 
-    // --- CartesianWrench: K = 0 admittance on (wrench - bias) ---------------
+    // --- CartesianWrench: K = 0 admittance on (wrench + F_virt) -------------
     rig.vendor("tare", &[])
         .expect("tare before the wrench test");
-    let wrench_mode = |bias_z: f64| {
+    let wrench_mode = |f_virt_z: f64| {
         let mut c = CoreCommand::IDLE;
         c.control_mode = ActiveMode::CartesianWrench.code();
-        c.target_wrench = [0.0, 0.0, bias_z, 0.0, 0.0, 0.0];
+        c.target_wrench = [0.0, 0.0, f_virt_z, 0.0, 0.0, 0.0];
         c.task_mass_m = [5.0, 5.0, 5.0, 0.5, 0.5, 0.5];
         c.task_damping_b = [200.0, 200.0, 200.0, 10.0, 10.0, 10.0];
         c
@@ -293,13 +294,13 @@ fn ursim_end_to_end() {
     );
     assert!(dz > 0.015);
     let p = rig.idle(0.4).tcp_pose;
-    let s = rig.run(0.5, |_, _| wrench_mode(10.0));
+    let s = rig.run(0.5, |_, _| wrench_mode(-10.0));
     let d = (0..3)
         .map(|k| (s.tcp_pose[k] - p[k]).powi(2))
         .sum::<f64>()
         .sqrt();
-    println!("wrench mode, 10 N with 10 N bias: moved {d:.5} m");
-    assert!(d < 1e-3, "the bias cancels the measured wrench");
+    println!("wrench mode, 10 N with -10 N F_virt: moved {d:.5} m");
+    assert!(d < 1e-3, "an opposite F_virt cancels the measured wrench");
     rig.vendor("test_wrench", &f64s(&[0.0; 6]))
         .expect("clear injection");
     rig.idle(0.4);
@@ -555,12 +556,12 @@ fn ursim_admittance() {
     assert!((s.tcp_pose[0] - p0[0]).abs() < 1e-3 && (s.tcp_pose[1] - p0[1]).abs() < 1e-3);
     assert!(angle_between(&s.tcp_pose, &p0) < 5e-3, "no rotation");
 
-    // --- a matching bias cancels it ----------------------------------------------
+    // --- an opposite F_virt cancels it --------------------------------------------
     let s = rig.run(1.2, |_, _| {
-        admittance(p0, gains(1000.0), NAN7, [0.0, 0.0, 10.0, 0.0, 0.0, 0.0])
+        admittance(p0, gains(1000.0), NAN7, [0.0, 0.0, -10.0, 0.0, 0.0, 0.0])
     });
     let d = dist3(&s.tcp_pose, &p0);
-    println!("admittance 10 N with 10 N bias: offset {d:.5} m");
+    println!("admittance 10 N with -10 N F_virt: offset {d:.5} m");
     assert!(d < 1.5e-3, "offset {d}");
 
     // --- stiffness change mid-stream (config cycle): 2 cm, no jump -----------------

@@ -1,0 +1,26 @@
+# dexzero arm model, read from the UR controller at 192.168.0.2
+# on 2026-12-11T19:02:07 by fetch_ur_model.py.
+# The kernel installs it before connecting; the driver refuses to connect
+# if the controller's kinematics, TCP or payload differ. Fetch it again after
+# changing them on the pendant.
+
+[info]
+robot = "UR3e"
+plugin = "ur3e"
+robot_type = [3, 3]
+controller = "URControl 5.25"
+calibration_status = 2
+
+[kinematics]  # standard DH, base -> flange (m, rad)
+a     = [-2.394097838751631e-05, -0.20921594025274576, -0.15827248675019856, 0.00015525834229143304, -0.00025354832189340747, 0.0]
+alpha = [1.5709634276022926, -0.0020243323108678525, -0.010159346671949317, 1.5710795242676774, -1.5721373865821997, 0.0]
+d     = [0.1518469377565188, -61.36850355473966, 47.34129519224845, 14.157059125695977, 0.08540855303765726, 0.09194621865315479]
+theta = [-2.359405197908601e-08, 0.5358407302729822, 6.480338555942881, -0.7330213137116872, 1.7099658193645006e-06, -3.119832186759819e-07]
+
+[tcp]  # flange -> TCP: x y z (m), qx qy qz qw
+# pendant: [0.0068248997853099375, 0.00303556449343767, 0.24658136173222484, 0.0, 0.0, 0.0] (x y z rx ry rz)
+pose = [0.0068248997853099375, 0.00303556449343767, 0.24658136173222484, 0.0, 0.0, 0.0, 1.0]
+
+[payload]
+mass = 0.92  # kg
+com = [0.0, 0.0, 0.06]  # m, flange frame

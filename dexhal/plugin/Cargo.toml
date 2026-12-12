@@ -12,3 +12,8 @@ path = "src/lib.rs"
 
 [dependencies]
 dexhal = { path = ".." }
+toml = { version = "0.8", optional = true }
+
+[features]
+# `model_file`: load an arm's saved model (TOML) in a plugin's constructors.
+model-file = ["dep:toml"]

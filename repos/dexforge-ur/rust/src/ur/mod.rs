@@ -15,6 +15,8 @@ pub mod driver;
 #[cfg(feature = "plugin")]
 pub mod plugin;
 #[cfg(feature = "std")]
+pub mod primary;
+#[cfg(feature = "std")]
 pub mod rtde;
 #[cfg(feature = "std")]
 pub mod script;

@@ -578,10 +578,10 @@ works without any extra setup. Test it with `cargo test -p dexforge-mock-core`.
 
 `plugin/` (`dexhal-plugin`) is a stable C ABI around `ArmDriver` and `ArmMath`,
 so a host can load a driver it was not compiled with. A driver crate builds as
-a `cdylib`, implements `PluginDriver` (`create(config, clock)` + `create_math()`) and calls
+a `cdylib`, implements `PluginDriver` (`create(config, clock)` + `create_math(config)`) and calls
 `export_plugin!(MyDriver<…>)`, which exports `dexhal_plugin_entry`. The host
 loads it with `Plugin::load(path)` (ABI version 5 and contract major / minor are checked),
-then calls `create_driver(config)` and `create_math()` to get a
+then calls `create_driver(config)` and `create_math(config)` to get a
 `LoadedDriver: ArmDriver` and a `LoadedMath: ArmMath`. The mock driver is the
 reference export (`mock/rust/src/plugin.rs`); its tests in
 `mock/rust/tests/plugin.rs` check plugin-vs-direct parity and load

@@ -106,13 +106,13 @@ Everything else goes into diagnostics (C9).
 **C3. Reflex semantics.**
 - **Disabled.** A NaN `reflex_action_code` means no native reflex. A NaN threshold component disables that axis. `in_contact` is still reported either way.
 - **Reflex frame.** The kernel sends `reflex_frame` (or reuses `task_frame`) in config block 2 [r7], applied only at standstill. The controller rotates the *wrench* into that frame and compares it per axis, so the kernel no longer rotates or `abs`-es a threshold box.
-- **`native_reflex_fired` codes:**
+- **Reflex latch codes** (script register int 26; the driver reports `native_reflex_fired` = 1 for codes 1 and 2, as the contract has 0/1 only, and the code itself as `override_code`):
 
   | Code | Meaning |
   |---|---|
   | 0 | Armed or idle |
   | 1 | A commanded native reflex fired, and the controller has taken over motion |
-  | 2 | A controller-internal protective force limit fired, not commanded by the kernel. It is treated as a reflex trigger and never as `CONTRACT_BROKEN`. |
+  | 2 | A controller-internal protective force limit fired, not commanded by the kernel. It is treated as a reflex trigger and never as `CONTRACT_BROKEN` (with no reflex armed, dexzero raises `PROTECTIVE_STOP`). |
 
 - **Latch.**
   - The first sample after takeover reports the code, and its `hw_timestamp` is the trigger time.
@@ -179,6 +179,7 @@ The UR mapping:
   - `diag_contact[2]`: contact duration, reflex latch duration
   - `joint_temp[n]`, `joint_current[n]`
   - `diag_config[4]`: register-contract version, config ack seq, result, command-flags echo
+  - `diag_mode[2]`: raw UR `robot_mode` and `safety_mode` (`CoreState::robot_mode` holds the canonical dexhal mode)
 - Anything control or recording depends on is promoted to `CoreState` instead (C2).
 - NaN where a field isn't supported.
 - Recorded and exposed by dexzero, never used for control.
@@ -233,7 +234,7 @@ One script supports both. The deployment picks the mode with manifest `control_f
 **Conclusion.** Native admittance (D2) is the core requirement. Waypoint mode is a deployment option, not a goal in itself.
 
 **D2. Native admittance in the script.**
-- **Law.** A per-axis M-D-K integrator in `task_frame`, driven by the conditioned wrench minus `target_wrench`. Its deflection is added to the servo target.
+- **Law.** A per-axis M-D-K integrator in `task_frame`, driven by the conditioned wrench plus `target_wrench`. `target_wrench` is dexhal's `F_virt`, the wrench the arm applies. In free air the arm deflects along it by F/K, and an equal external push cancels it. The driver sends `-target_wrench` as the script's bias register, and the script subtracts it. Its deflection is added to the servo target.
 - **Gains.** Per-axis gains come from registers.
 - **Wrench mode.** `CartesianWrench` is the same law with K = 0.
 - **Interim law.** Until M-D-K is implemented, dexware's damper law applies (velocity = gain · deadband(F)), and `native.cartesian_admittance` stays false, so dexzero uses its host routes.
@@ -420,7 +421,7 @@ Inputs: motion commands (`cmd_type` 0–50)
 |---|---|
 | double 24–29 | `target_q`, or rotation-vector pose / twist |
 | double 30–35 | `target_qd`, or twist feedforward |
-| double 36–41 | `target_wrench` bias (modes 40 and 50; otherwise ignored) |
+| double 36–41 | wrench bias `-target_wrench` (modes 40 and 50; otherwise ignored) |
 | double 42–47 | per-axis reflex thresholds (6) [r7]. A NaN component disables that axis (C3). Config cycles don't read them. |
 | int 32–33, 35–47 | spare |
 
@@ -596,7 +597,7 @@ The shared driver is implemented in `rust/src/ur/`. Every model and variant uses
 | WI-31 contact and reflexes | done | Stop / yield / safety codes and the acknowledgement, verified on URSim with block 5 injection. |
 | WI-32 config plane | partial | Blocks 1, 2, 4 and 5, tare and setters are done. Not done: reading `calibration.conf`. |
 | WI-33 gripper | implemented, untested | URSim has no Robotiq; only the program compiles and runs. Needs hardware. |
-| WI-34 Cartesian / admittance | done (URSim) | 31 and 21 are verified. Wrench (40): v = F/D, and the bias cancels the wrench. Admittance (50) is declared (`cartesian_admittance: true`) and verified on URSim: hold, 10 N at K 1000 → 1.00 cm, bias cancel, K 1000 → 500 mid-stream without a jump, task-frame change, line trace, release; 0 overruns. Hardware and dexzero latency-injection tests are still open; see deviation 6. |
+| WI-34 Cartesian / admittance | done (URSim) | 31 and 21 are verified. Wrench (40): v = F/D, and an opposite `F_virt` cancels the wrench. Admittance (50) is declared (`cartesian_admittance: true`) and verified on URSim: hold, 10 N at K 1000 → 1.00 cm, F_virt cancel, K 1000 → 500 mid-stream without a jump, task-frame change, line trace, release; 0 overruns. The `target_wrench` sign was fixed to dexhal's `F_virt` (the bias is `-F_virt`); dexzero's `test_hw_ursim.py` checks it. Hardware and dexzero latency-injection tests are still open; see deviation 6. |
 | WI-35 waypoints | done (URSim) | Selected when `control_freq_hz` < `ur.controller_freq_hz` (`WAYPOINT_PERIOD` = 1 / `control_freq_hz`). Verified at 100 Hz: joint ramp smooth to within URSim's clock slips, Cartesian pose + rotation, admittance in waypoint mode with a stiffness change; 0 overruns. See deviation 7. |
 | WI-36 manifests | done | Includes `ur:` as the last section, plus the aux labels. `latency` values are not measured yet. |
 | WI-37 plugins | done | The variants are exported with `export_plugin!`; `forbid(unsafe_code)` is kept in the core crate. |
@@ -607,7 +608,8 @@ The shared driver is implemented in `rust/src/ur/`. Every model and variant uses
 
 Deviations from the WIs:
 
-1. **Connect does not send blocks 2 and 4.** The script starts with the manifest defaults as constants. Block 1 is sent only if a setter ran before `connect`. Otherwise the controller's payload and TCP are adopted into the shadow, with inertia as zero because RTDE does not report it.
+1. **Connect does not send blocks 2 and 4, and does not push a payload or TCP.** The script starts with the manifest defaults as constants. A payload or TCP set before `connect` (e.g. from a saved model file) is checked against the controller's instead: a difference over 1 g / 0.1 mm / 1 mrad refuses the connection, so a stale file never overrides the pendant. Only a gravity set before `connect` is sent (block 1). The parts not set are adopted from the controller into the shadow, with inertia as zero because RTDE does not report it.
+   - **Model checks at connect.** The plugin's nominal flange must be within 2 cm / 0.05 rad of the controller's (`actual_TCP_pose` less `tcp_offset`), which refuses a plugin for another robot. With a calibration installed, its flange pose must match the controller's DH table (primary interface, KinematicsInfo; `ur::primary`) within 10 µm / 10 µrad at four probe configurations. `tools/fetch_ur_model.py` (stdlib Python) saves that DH table, the TCP, the payload and the serial number (Dashboard `get serial number`) as a model file (TOML, `dexhal_plugin::model_file`). The config key `model=<path>` names it: the plugin loads it into the driver (`create`) and into the planning model (`create_math(config)`, ABI v7), so the host never parses it. The file's `[identity] serial` makes `connect` check the serial first, before powering on: another serial refuses the connection; a controller that does not report one (before PolyScope 5.6) is warned about. Relative paths resolve against the host process's working directory.
 2. **Config scheduling.**
    - Setters and vendor commands are synchronous: the call returns after the ack, and the motion continues meanwhile (D8).
    - Only block 3 (admittance) is queued from `write_command`. It is resent every cycle until acknowledged, with no 1-in-2 cap, and dropped after 1 s.
@@ -827,7 +829,7 @@ Deviations from the WIs:
 
 **WI-34: Cartesian servo and native M-D-K admittance** (D2, D3, D4, phase 3).
 - **Cartesian servo (31):** with the D3 fixes.
-- **Wrench (40):** K = 0 admittance with a wrench bias.
+- **Wrench (40):** K = 0 admittance with a wrench bias (`-target_wrench`).
 - **Admittance (50):** the M-D-K integrator in `task_frame`. Gains and frame come together in block 4, applied in one cycle with no jump. Speed path only.
 - Declare `native.cartesian_admittance: true` only after it passes dexzero's latency-injection and stability tests, and the hardware shows no cycle overruns.
 

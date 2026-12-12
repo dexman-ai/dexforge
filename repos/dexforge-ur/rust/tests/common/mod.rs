@@ -365,12 +365,12 @@ pub fn gains(k_lin: f64) -> Gains {
     }
 }
 
-pub fn admittance(target: [f64; 7], g: Gains, frame: [f64; 7], bias: [f64; 6]) -> CoreCommand {
+pub fn admittance(target: [f64; 7], g: Gains, frame: [f64; 7], f_virt: [f64; 6]) -> CoreCommand {
     let mut c = CoreCommand::IDLE;
     c.control_mode = ActiveMode::CartesianAdmittance.code();
     c.target_pose = target;
     c.target_twist = NAN6;
-    c.target_wrench = bias;
+    c.target_wrench = f_virt;
     c.task_mass_m = g.m;
     c.task_damping_b = g.d;
     c.task_stiffness_k = g.k;

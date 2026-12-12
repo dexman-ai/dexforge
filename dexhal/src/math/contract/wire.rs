@@ -211,10 +211,11 @@ pub struct CoreState {
     /// times: [`timestamp`](Self::timestamp) is this time mapped to the host
     /// clock.
     pub hw_timestamp: f64,
-    /// Hardware operating mode code; `NAN` when not reported.
+    /// Operating mode, one of [`robot_mode`]; `NAN` when not reported.
+    /// Vendor-specific modes belong in `aux`.
     pub robot_mode: f64,
-    /// Driver / controller status or fault code (`0.0` = healthy, `NAN` = not
-    /// reported).
+    /// Driver / controller fault, one of [`fault_code`] (`0.0` = healthy,
+    /// `NAN` = not reported).
     pub fault_code: f64,
     /// `1.0` when a controller script or native protective reflex fired /
     /// broke contract, `0.0` otherwise, `NAN` if unsupported.
@@ -250,6 +251,40 @@ pub struct CoreState {
     /// Which time [`timestamp`](Self::timestamp) holds, one of
     /// [`timestamp_source`]; filled by the kernel with `timestamp`.
     pub timestamp_source: f64,
+}
+
+/// [`CoreState::robot_mode`] values: whether the arm can execute host
+/// commands. Faults are reported separately in `fault_code`.
+pub mod robot_mode {
+    /// Unpowered, or brakes engaged.
+    pub const DISABLED: f64 = 0.0;
+    /// Powered with brakes released, but not executing host commands (no
+    /// control session, local / pendant control).
+    pub const IDLE: f64 = 1.0;
+    /// Executing host commands.
+    pub const ENABLED: f64 = 2.0;
+    /// Hand guiding (teach / freedrive) is active.
+    pub const FREEDRIVE: f64 = 3.0;
+}
+
+/// [`CoreState::fault_code`] values. A non-zero code is a fault: the kernel
+/// stops commanding motion until it clears.
+pub mod fault_code {
+    /// Healthy.
+    pub const NONE: f64 = 0.0;
+    /// Any other controller fault or safety violation.
+    pub const FAULT: f64 = 1.0;
+    /// Protective or safeguard stop.
+    pub const PROTECTIVE_STOP: f64 = 2.0;
+    /// Emergency stop.
+    pub const EMERGENCY_STOP: f64 = 3.0;
+    /// Not powered, or brakes engaged.
+    pub const DISABLED: f64 = 4.0;
+    /// The driver's contract with the controller broke (version mismatch,
+    /// refused configuration, aborted controller script).
+    pub const CONTRACT_BROKEN: f64 = 5.0;
+    /// The link to the controller is lost or stale.
+    pub const COMMUNICATION_LOST: f64 = 6.0;
 }
 
 /// [`CoreState::timestamp_source`] values.
@@ -432,13 +467,17 @@ pub enum ActiveMode {
     CartesianPose,
     /// `target_twist`.
     CartesianTwist,
-    /// `target_wrench`.
+    /// `target_wrench`: the wrench the arm applies (`F_virt`), at the TCP origin
+    /// in base axes. In free air a compliant arm moves along it; in contact it
+    /// settles where the measured external wrench is `-target_wrench`.
     CartesianWrench,
     /// Native joint impedance / MIT mode: the 5-tuple `(target_q, target_qd,
     /// joint_stiffness_k, joint_damping_b, target_torques)`.
     JointImpedance,
     /// Native Cartesian impedance: `target_pose`, `target_twist`, `task_frame`,
-    /// `task_stiffness_k`, `task_damping_b` and `target_wrench` (`F_virt`);
+    /// `task_stiffness_k`, `task_damping_b` and `target_wrench` (`F_virt`, the
+    /// wrench the arm applies, added to the external wrench: `M ẍ + D ẋ + K x =
+    /// f_ext + F_virt`);
     /// `target_q` (with `joint_stiffness_k` / `joint_damping_b` when finite)
     /// is the null-space posture when `native.nullspace_posture` is set.
     CartesianImpedance,

@@ -24,7 +24,7 @@ import threading
 import time
 from collections import deque
 
-ABI_VERSION = 6
+ABI_VERSION = 7
 CONTRACT = (0, 5)
 
 # Wire layout (f64 slots) of the dexhal contract 0.5; see
