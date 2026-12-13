@@ -180,6 +180,31 @@ cargo test --manifest-path repos/dexforge-<oem>/Cargo.toml
 `HAS_DYNAMICS = false`: still run `generate_dynamics.py` (FK/Jacobian), skip the
 Pinocchio step.
 
+What the generator emits, so you can read a failure:
+
+- `fk` and `jacobian` come from the ssik artifact. `gravity`, `mass_matrix` and
+  `coriolis` come from the URDF `<inertial>` blocks on the `<base>` → `<ee>`
+  chain; links joined by fixed joints are merged into the moving link they
+  ride on.
+- `gravity` and `mass_matrix` are `sympy.cse()` closed forms. `coriolis` is a
+  recursive Newton-Euler pass written out as a straight-line program (a few
+  hundred `let` lines, no branches or loops). It needs no per-arm tuning and
+  takes seconds to generate for a 7-DOF arm. Do not replace it with a
+  hand-written version or a Christoffel-symbol expansion.
+- `inverse_dynamics` is `M qdd + coriolis + gravity` from those three.
+
+The URDF feeds `arm.rs`, `generated_dynamics.rs` and the Pinocchio dataset.
+After any URDF edit, including a change to the number of digits in an `rpy`
+or `xyz` value, rerun `scaffold.py --only arm.rs` and every Step 4 generator
+together; if the edit touches joint origins or axes, rebuild the ssik artifact
+first (Step 1). `dynamics_parity.rs` compares against Pinocchio at `1e-9`;
+outputs from the same URDF agree to about `1e-13`. A parity error between
+`1e-9` and `1e-6` means the generated dynamics and the dataset came from
+different URDF revisions (rounding `pi/2` to eight digits is enough), so
+regenerate both. A larger error is usually a joint order, gravity sign or
+base/ee mismatch; see the conventions at the top of
+`generate_dynamics_test_data.py`.
+
 Iterate on compile errors, FK/IK tolerance failures and dynamics-parity failures
 by fixing `ik_solver.rs`, `driver.rs`, `manifest.yaml` or the generator inputs
 — never by loosening tolerances or editing generated files — until every test

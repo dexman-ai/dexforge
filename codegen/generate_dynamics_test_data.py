@@ -3,8 +3,9 @@
 
 The dexforge codegen (``codegen/generate_dynamics.py``) emits the manipulator
 dynamics — ``gravity``, ``mass_matrix``, ``coriolis`` and ``inverse_dynamics`` —
-as pure ``#![no_std]`` Rust derived symbolically (energy/Lagrangian method)
-from the arm's kinematic chain and the link inertials in its URDF.
+as pure ``#![no_std]`` Rust derived symbolically from the arm's kinematic chain
+and the link inertials in its URDF (``gravity`` and ``mass_matrix`` from the
+potential and kinetic energy, ``coriolis`` by recursive Newton-Euler).
 
 To *prove* that generated Rust is correct, this one-time script computes an
 independent ground truth with **Pinocchio**
@@ -42,7 +43,11 @@ every gravity torque (and the static part of inverse dynamics) flipping sign.
 
 **Same URDF.** The Pinocchio model and the generated Rust must be sourced from
 the *same* URDF the driver was built from, so the only thing under test is the
-dexforge symbolic-to-Rust pipeline (Lagrangian vs. Newton-Euler).
+dexforge symbolic-to-Rust pipeline. After any change to the URDF, regenerate
+both this dataset and ``generated_dynamics.rs``: a dataset from the new URDF
+checked against dynamics from the old one differs by about the size of the
+change (a ``pi/2`` rounded to eight digits moves gravity torque by ~1e-6 N·m),
+which is why the parity tolerance is 1e-9.
 
 Usage::
 
@@ -542,7 +547,7 @@ def emit_dynamics_parity_rs(arm: str, dof: int) -> str:
     return f"""//! Pinocchio ground-truth parity for the symbolic {arm} dynamics.
 //!
 //! Compares `generated_dynamics::{{gravity, mass_matrix, coriolis,
-//! inverse_dynamics}}` against the independent Newton-Euler reference in
+//! inverse_dynamics}}` against the independent Pinocchio reference in
 //! [`dynamics_test_data`] (produced by `codegen/generate_dynamics_test_data.py`).
 //!
 //! Before treating a mismatch as a dynamics bug, confirm:
@@ -556,9 +561,12 @@ mod dynamics_test_data;
 
 use super::generated_dynamics::{{coriolis, gravity, inverse_dynamics, mass_matrix}};
 
-/// Absolute torque / inertia tolerance. Lagrangian vs. recursive Newton-Euler
-/// from the same URDF agree to well below this on commodity `f64`.
-const ATOL: f64 = 1e-6;
+/// Absolute torque / inertia tolerance. The generated code and Pinocchio
+/// agree to about 1e-13 when both come from the same URDF, and a URDF edit as
+/// small as rounding `pi/2` to eight digits shows up at 1e-8 or more. A
+/// failure here most often means `generated_dynamics.rs` or the dataset was
+/// not regenerated after the URDF changed.
+const ATOL: f64 = 1e-9;
 
 fn max_abs_diff_vec(a: &[f64; {dof}], b: &[f64; {dof}]) -> f64 {{
     let mut m = 0.0f64;

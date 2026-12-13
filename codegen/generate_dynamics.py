@@ -56,17 +56,24 @@ Dynamics (runtime gravity, mass matrix, Coriolis, inverse dynamics)
 -----------------------------------------------------------
 When ``--urdf`` points at a URDF that carries ``<inertial>`` blocks (link
 masses, centres of mass and inertia tensors), the generator also derives the
-manipulator dynamics with the energy (Lagrangian) method and emits matching
-``#![no_std]`` Rust:
+manipulator dynamics and emits matching ``#![no_std]`` Rust:
 
 * ``gravity(q, gravity) -> [f64; N]`` — holding torque ``tau = dU/dq`` from the
     total potential energy ``U = -sum_i m_i (g . p_com_i)``.
 * ``mass_matrix(q) -> [[f64; N]; N]`` — symmetric inertia matrix
   ``M = sum_i (m_i Jv_i^T Jv_i + Jw_i^T R_i I_i R_i^T Jw_i)``.
-* ``coriolis(q, qd) -> [f64; N]`` — ``C(q, qd) qd`` from the Christoffel symbols
-  of the first kind.
+* ``coriolis(q, qd) -> [f64; N]`` — ``C(q, qd) qd`` from a recursive
+  Newton-Euler pass in link coordinates with gravity and joint acceleration
+  set to zero (see ``build_coriolis``).
 * ``inverse_dynamics(q, qd, qdd, gravity) -> [f64; N]`` — ``M qdd + C qd + g``
     for the MIT-mode torque feed-forward.
+
+Gravity and the mass matrix are closed forms run through ``sympy.cse()``. The
+Coriolis term is not: expanded from the Christoffel symbols of ``M`` it grows
+to thousands of lines for a 7-DOF arm, while the recursion needs a few hundred
+whatever the arm. It is therefore emitted as the recursion's own straight-line
+program (``StraightLine``): one ``let`` per intermediate, still without
+branches or loops.
 
 The dynamics path is all-revolute (every arm currently in the repo); prismatic
 joints contribute to the linear Jacobian only and carry no angular inertia term.
@@ -692,24 +699,234 @@ def build_mass_matrix(
     return m
 
 
+@dataclass
+class Link:
+    """One actuated joint and the rigid body it carries, in link coordinates.
+
+    The *link frame* of a joint is its joint frame turned by the joint angle
+    about ``axis``. Every field is a constant in the frame named, so none
+    depends on ``q``.
+    """
+
+    axis: sp.Matrix      # 3x1 unit joint axis (the same in the joint and the link frame)
+    r_parent: sp.Matrix  # 3x3 orientation of the joint frame in the parent link frame
+    p_parent: sp.Matrix  # 3x1 origin of the joint frame in the parent link frame
+    mass: sp.Expr        # mass moving rigidly with the link (0 for a massless link)
+    com: sp.Matrix       # 3x1 centre of mass in the link frame
+    inertia: sp.Matrix   # 3x3 inertia about the centre of mass, link axes
+
+
+def build_links(urdf_chain: List[UrdfJoint]) -> List[Link]:
+    """Reduce the URDF chain to one :class:`Link` per actuated joint.
+
+    Fixed joints are folded into the constant transform to the next actuated
+    joint, and every ``<inertial>`` between two actuated joints into one
+    composite body (parallel-axis theorem). Inertials ahead of the first
+    actuated joint do not move and are dropped, as in :func:`build_bodies`.
+    The parent of the first joint is the base; its transform is recorded but
+    no velocity-dependent term uses it.
+    """
+
+    def num(m: sp.Matrix) -> np.ndarray:
+        return np.array(m.tolist(), dtype=np.float64)
+
+    joints: List[Tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    parts: List[List[Tuple[float, np.ndarray, np.ndarray]]] = []
+    t_local = np.eye(4)  # parent link frame -> current URDF frame
+    for jt in urdf_chain:
+        t_local = t_local @ num(_urdf_origin_transform(jt))
+        if jt.actuated:
+            axis = np.asarray(_normalize_axis(jt.axis, jt.name), dtype=np.float64)
+            joints.append((axis, t_local[:3, :3].copy(), t_local[:3, 3].copy()))
+            parts.append([])
+            t_local = np.eye(4)
+        inertial = jt.child_inertial
+        if joints and inertial is not None and inertial.mass > 0.0:
+            r_frame = t_local[:3, :3] @ num(_snap_matrix(_rpy_to_rot(*inertial.com_rpy)))
+            tensor = np.array(
+                [
+                    [inertial.ixx, inertial.ixy, inertial.ixz],
+                    [inertial.ixy, inertial.iyy, inertial.iyz],
+                    [inertial.ixz, inertial.iyz, inertial.izz],
+                ]
+            )
+            com = t_local[:3, 3] + t_local[:3, :3] @ np.asarray(inertial.com_xyz, dtype=np.float64)
+            parts[-1].append((float(inertial.mass), com, r_frame @ tensor @ r_frame.T))
+
+    links: List[Link] = []
+    for (axis, r_parent, p_parent), bodies in zip(joints, parts):
+        mass = sum(m for m, _, _ in bodies)
+        com = np.zeros(3)
+        inertia = np.zeros((3, 3))
+        if mass > 0.0:
+            com = sum(m * c for m, c, _ in bodies) / mass
+            for m, c, tensor in bodies:
+                d = c - com
+                inertia += tensor + m * (float(d @ d) * np.eye(3) - np.outer(d, d))
+        links.append(
+            Link(
+                axis=_to_vector(axis),
+                r_parent=_to_matrix(r_parent),
+                p_parent=_to_vector(p_parent),
+                mass=_snap(mass),
+                com=_to_vector(com),
+                inertia=_to_matrix(inertia),
+            )
+        )
+    return links
+
+
+class StraightLine:
+    """A straight-line program: ordered ``symbol = small expression`` lines.
+
+    A recursion written through :meth:`bind` keeps every line a few operations
+    long, where substituting each step into the next and handing the result to
+    ``sympy.cse()`` would first build expressions that grow with every joint.
+    Zeros and ones in the constants still simplify line by line, so the sparsity
+    of an arm's geometry is kept.
+    """
+
+    def __init__(self) -> None:
+        self.lines: List[Tuple[sp.Symbol, sp.Expr]] = []
+        self.outputs: List[sp.Expr] = []
+        self._memo: Dict[sp.Expr, sp.Symbol] = {}
+
+    @staticmethod
+    def _is_atom(expr: sp.Expr) -> bool:
+        """Numbers, symbols and negated symbols are used in place, not bound."""
+        if expr.is_Number or expr.is_Symbol:
+            return True
+        return expr.is_Mul and len(expr.args) == 2 and expr.args[0] == -1 and expr.args[1].is_Symbol
+
+    def bind(self, expr) -> sp.Expr:
+        """Name ``expr`` (once: equal expressions share a line) and return its symbol."""
+        expr = sp.sympify(expr)
+        if self._is_atom(expr):
+            return expr
+        known = self._memo.get(expr)
+        if known is not None:
+            return known
+        sym = sp.Symbol(f"_t{len(self.lines)}")
+        self.lines.append((sym, expr))
+        self._memo[expr] = sym
+        return sym
+
+    def vec(self, vector) -> sp.Matrix:
+        """:meth:`bind` every entry of a vector."""
+        return sp.Matrix([self.bind(e) for e in vector])
+
+    def finish(self, outputs) -> None:
+        """Set the outputs, drop the lines none of them needs and number the rest ``x0, x1, …``."""
+        outputs = [sp.sympify(o) for o in outputs]
+        live = set()
+        for o in outputs:
+            live |= o.free_symbols
+        kept: List[Tuple[sp.Symbol, sp.Expr]] = []
+        for sym, expr in reversed(self.lines):
+            if sym in live:
+                kept.append((sym, expr))
+                live |= expr.free_symbols
+        kept.reverse()
+        names = {sym: sp.Symbol(f"x{i}") for i, (sym, _) in enumerate(kept)}
+        self.lines = [(names[sym], expr.xreplace(names)) for sym, expr in kept]
+        self.outputs = [o.xreplace(names) for o in outputs]
+        self._memo = {}
+
+    def closed_form(self) -> sp.Matrix:
+        """The outputs as expressions of the inputs alone.
+
+        For tests on small chains: back-substitution rebuilds exactly the
+        growth the program avoids.
+        """
+        env: Dict[sp.Symbol, sp.Expr] = {}
+        for sym, expr in self.lines:
+            env[sym] = expr.xreplace(env)
+        return sp.Matrix([o.xreplace(env) for o in self.outputs])
+
+
+def _rodrigues(axis: sp.Matrix, sin_q: sp.Expr, cos_q: sp.Expr) -> sp.Matrix:
+    """3x3 rotation about the unit ``axis`` from the sine and cosine of the angle."""
+    x, y, z = axis
+    skew = sp.Matrix([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+    return cos_q * sp.eye(3) + sin_q * skew + (1 - cos_q) * (axis * axis.T)
+
+
 def build_coriolis(
-    mass_matrix: sp.Matrix, q_syms: List[sp.Symbol], qd_syms: List[sp.Symbol]
-) -> sp.Matrix:
-    """Coriolis/centrifugal torque ``C(q, qd) qd`` from Christoffel symbols."""
-    n = len(q_syms)
-    tau = sp.zeros(n, 1)
-    for i in range(n):
-        acc = sp.Integer(0)
-        for j in range(n):
-            for k in range(n):
-                c_ijk = sp.Rational(1, 2) * (
-                    sp.diff(mass_matrix[i, j], q_syms[k])
-                    + sp.diff(mass_matrix[i, k], q_syms[j])
-                    - sp.diff(mass_matrix[j, k], q_syms[i])
-                )
-                acc += c_ijk * qd_syms[k] * qd_syms[j]
-        tau[i] = acc
-    return tau
+    links: List[Link], q_syms: List[sp.Symbol], qd_syms: List[sp.Symbol]
+) -> StraightLine:
+    """Coriolis/centrifugal torque ``C(q, qd) qd`` by recursive Newton-Euler.
+
+    Inverse dynamics with gravity and joint acceleration set to zero is exactly
+    ``C(q, qd) qd``. The recursion runs in link coordinates, so each step turns
+    vectors by one joint angle only:
+
+    * outward, each link's angular velocity ``w``, angular acceleration ``wd``
+      and the linear acceleration ``a`` of its frame origin, from its parent's;
+    * per link, the net force ``m a_com`` and the net moment about the centre
+      of mass ``I wd + w x (I w)``;
+    * inward, the force and moment each joint transmits; the torque is the
+      moment's component along the joint axis.
+
+    The first joint's angle never enters: turning the whole arm about a fixed
+    axis does not change the torques.
+    """
+    n = len(links)
+    if not (n == len(q_syms) == len(qd_syms)):
+        raise ValueError(f"{n} links for {len(q_syms)} joint angles and {len(qd_syms)} joint rates")
+    prog = StraightLine()
+    rot: List[Optional[sp.Matrix]] = [None]  # joint frame -> link frame is rot[i].T
+    for i in range(1, n):
+        rot.append(_rodrigues(links[i].axis, prog.bind(sp.sin(q_syms[i])), prog.bind(sp.cos(q_syms[i]))))
+
+    def into(i: int, v: sp.Matrix) -> sp.Matrix:
+        """A vector of link ``i - 1`` in link ``i`` coordinates."""
+        return prog.vec(rot[i].T * prog.vec(links[i].r_parent.T * v))
+
+    def out_of(i: int, v: sp.Matrix) -> sp.Matrix:
+        """A vector of link ``i`` in link ``i - 1`` coordinates."""
+        return prog.vec(links[i].r_parent * prog.vec(rot[i] * v))
+
+    # Outward: the base is at rest and nothing accelerates the first link's origin.
+    w = [prog.vec(links[0].axis * qd_syms[0])]
+    wd = [sp.zeros(3, 1)]
+    a = [sp.zeros(3, 1)]
+    for i in range(1, n):
+        lk = links[i]
+        a_joint = prog.vec(
+            a[i - 1]
+            + wd[i - 1].cross(lk.p_parent)
+            + w[i - 1].cross(prog.vec(w[i - 1].cross(lk.p_parent)))
+        )
+        w_parent = into(i, w[i - 1])
+        w.append(prog.vec(w_parent + lk.axis * qd_syms[i]))
+        wd.append(prog.vec(into(i, wd[i - 1]) + w_parent.cross(lk.axis) * qd_syms[i]))
+        a.append(into(i, a_joint))
+
+    force: List[sp.Matrix] = []
+    moment: List[sp.Matrix] = []
+    for i, lk in enumerate(links):
+        if lk.mass == 0:
+            force.append(sp.zeros(3, 1))
+            moment.append(sp.zeros(3, 1))
+            continue
+        a_com = prog.vec(a[i] + wd[i].cross(lk.com) + w[i].cross(prog.vec(w[i].cross(lk.com))))
+        force.append(prog.vec(lk.mass * a_com))
+        moment.append(prog.vec(lk.inertia * wd[i] + w[i].cross(prog.vec(lk.inertia * w[i]))))
+
+    # Inward.
+    tau: List[sp.Expr] = [sp.Integer(0)] * n
+    f_child = sp.zeros(3, 1)
+    n_child = sp.zeros(3, 1)
+    for i in range(n - 1, -1, -1):
+        lk = links[i]
+        f_joint = prog.vec(force[i] + f_child)
+        n_joint = prog.vec(moment[i] + lk.com.cross(force[i]) + n_child)
+        tau[i] = prog.bind(lk.axis.dot(n_joint))
+        if i > 0:
+            f_child = out_of(i, f_joint)
+            n_child = prog.vec(out_of(i, n_joint) + lk.p_parent.cross(f_child))
+    prog.finish(tau)
+    return prog
 
 
 @dataclass
@@ -718,12 +935,10 @@ class Dynamics:
 
     q_syms: List[sp.Symbol]
     qd_syms: List[sp.Symbol]
-    qdd_syms: List[sp.Symbol]
     gravity_syms: List[sp.Symbol]
     gravity: sp.Matrix
     mass_matrix: sp.Matrix
-    coriolis: sp.Matrix
-    inverse_dynamics: sp.Matrix
+    coriolis: StraightLine
 
 
 def build_dynamics(
@@ -735,7 +950,11 @@ def build_dynamics(
     base_link: Optional[str] = None,
     ee_link: Optional[str] = None,
 ) -> Dynamics:
-    """Derive gravity / mass-matrix / Coriolis / inverse-dynamics symbolically."""
+    """Derive gravity, the mass matrix and the Coriolis torque symbolically.
+
+    Inverse dynamics is not derived: the emitted Rust composes it from these
+    three (``_emit_dynamics``).
+    """
     urdf_chain = order_urdf_chain(parse_urdf_joints(urdf_path), base_link, ee_link)
     bodies, urdf_axes, urdf_frames = build_bodies(
         axes, frames, t_rights, q_syms, urdf_chain
@@ -749,24 +968,19 @@ def build_dynamics(
 
     n = len(q_syms)
     qd_syms = [sp.Symbol(f"qd{i}") for i in range(n)]
-    qdd_syms = [sp.Symbol(f"qdd{i}") for i in range(n)]
     gravity_syms = [sp.Symbol(f"g{i}") for i in range(3)]
 
     grav = build_gravity(bodies, q_syms, gravity_syms)
     mass = build_mass_matrix(bodies, q_syms, urdf_axes, urdf_frames)
-    cor = build_coriolis(mass, q_syms, qd_syms)
-    qdd_vec = sp.Matrix(qdd_syms)
-    inv_dyn = mass * qdd_vec + cor + grav
+    cor = build_coriolis(build_links(urdf_chain), q_syms, qd_syms)
 
     return Dynamics(
         q_syms=q_syms,
         qd_syms=qd_syms,
-        qdd_syms=qdd_syms,
         gravity_syms=gravity_syms,
         gravity=grav,
         mass_matrix=mass,
         coriolis=cor,
-        inverse_dynamics=inv_dyn,
     )
 
 
@@ -934,6 +1148,24 @@ def _emit_fn_vector(
     out.append("")
 
 
+def _emit_fn_program(
+    out: List[str],
+    signature: str,
+    ret_name: str,
+    program: StraightLine,
+    arg_unpacks: List[str],
+    printer: NoStdRustPrinter,
+) -> None:
+    """Emit a :class:`StraightLine` as it stands; it is its own elimination order."""
+    out.append(signature)
+    out.extend(arg_unpacks)
+    out.extend(_emit_cse(program.lines, printer))
+    out.extend(_emit_vector(ret_name, sp.Matrix(program.outputs), printer, len(program.outputs)))
+    out.append(f"    {ret_name}")
+    out.append("}")
+    out.append("")
+
+
 def generate_rust(
     arm: str,
     n: int,
@@ -1011,7 +1243,6 @@ def _emit_dynamics(
     q_unpack = _unpack_q(dyn.q_syms, printer)
     gravity_unpack = _unpack_array("gravity", dyn.gravity_syms, printer)
     qd_unpack = _unpack_array("qd", dyn.qd_syms, printer)
-    qdd_unpack = _unpack_array("qdd", dyn.qdd_syms, printer)
 
     out.append("/// Gravity (holding) torque `tau = dU/dq` for each joint.")
     out.append("///")
@@ -1039,11 +1270,13 @@ def _emit_dynamics(
     )
 
     out.append("/// Coriolis & centrifugal torque `C(q, qd) qd` for each joint.")
-    _emit_fn_vector(
+    out.append("///")
+    out.append("/// Recursive Newton-Euler in link coordinates with gravity and joint")
+    out.append("/// acceleration set to zero.")
+    _emit_fn_program(
         out,
         f"pub fn coriolis(q: &[f64; {n}], qd: &[f64; {n}]) -> [f64; {n}] {{",
         "c",
-        n,
         dyn.coriolis,
         q_unpack + qd_unpack,
         printer,

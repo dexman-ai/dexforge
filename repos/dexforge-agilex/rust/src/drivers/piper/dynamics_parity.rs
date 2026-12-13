@@ -1,7 +1,7 @@
 //! Pinocchio ground-truth parity for the symbolic piper dynamics.
 //!
 //! Compares `generated_dynamics::{gravity, mass_matrix, coriolis,
-//! inverse_dynamics}` against the independent Newton-Euler reference in
+//! inverse_dynamics}` against the independent Pinocchio reference in
 //! [`dynamics_test_data`] (produced by `codegen/generate_dynamics_test_data.py`).
 //!
 //! Before treating a mismatch as a dynamics bug, confirm:
@@ -15,9 +15,12 @@ mod dynamics_test_data;
 
 use super::generated_dynamics::{coriolis, gravity, inverse_dynamics, mass_matrix};
 
-/// Absolute torque / inertia tolerance. Lagrangian vs. recursive Newton-Euler
-/// from the same URDF agree to well below this on commodity `f64`.
-const ATOL: f64 = 1e-6;
+/// Absolute torque / inertia tolerance. The generated code and Pinocchio
+/// agree to about 1e-13 when both come from the same URDF, and a URDF edit as
+/// small as rounding `pi/2` to eight digits shows up at 1e-8 or more. A
+/// failure here most often means `generated_dynamics.rs` or the dataset was
+/// not regenerated after the URDF changed.
+const ATOL: f64 = 1e-9;
 
 fn max_abs_diff_vec(a: &[f64; 6], b: &[f64; 6]) -> f64 {
     let mut m = 0.0f64;

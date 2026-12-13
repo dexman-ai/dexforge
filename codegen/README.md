@@ -23,7 +23,7 @@
      3. Implementing the `ArmDriver` hardware I/O methods (`connect`, `disconnect`, `read_states`, `write_command`, and optional native configuration hooks) from the OEM hardware API / protocol documentation and `manifest.yaml`.
    - **Deterministic Script Responsibilities (No Agent Translation):**
      1. Generating the `ssik` Python artifact (`<arm>_ik.py`) from the URDF and detecting the kinematic solver family.
-     2. Compiling symbolic forward kinematics, geometric Jacobian, and Lagrangian rigid-body dynamics (`gravity`, `mass_matrix`, `coriolis`, `inverse_dynamics`) via SymPy (`generate_dynamics.py`).
+     2. Compiling symbolic forward kinematics, geometric Jacobian, and rigid-body dynamics (`gravity`, `mass_matrix`, `coriolis`, `inverse_dynamics`) via SymPy (`generate_dynamics.py`).
      3. Generating the `ArmModel` implementation (`arm.rs`), nominal `KinematicChain` constants, and crate scaffolding (`Cargo.toml`, `lib.rs`, `mod.rs`) from templates.
      4. Generating binary ground-truth datasets and Rust test harnesses for both analytical IK (`ik_test_data.py` via `ssik`) and rigid-body dynamics (`generate_dynamics_test_data.py` via Pinocchio).
 
@@ -162,7 +162,9 @@ The coding agent executes the deterministic generators in order and runs the tes
        --output-dir repos/dexforge-<oem>/rust/src/drivers/<arm> \
        --arm <arm> --samples 1000 --seed 0
    ```
-   Produces `dynamics_test_data.bin`, `dynamics_test_data.rs`, and `dynamics_parity.rs` (1,000 random states comparing SymPy Lagrangian dynamics against Pinocchio CRBA/RNEA).
+   Produces `dynamics_test_data.bin`, `dynamics_test_data.rs`, and `dynamics_parity.rs` (1,000 random states comparing the generated dynamics against Pinocchio CRBA/RNEA to `1e-9`).
+
+   Steps 2, 3 and 5 all read the URDF. After any URDF edit, rerun all three: `dynamics_parity.rs` fails when `generated_dynamics.rs` and the dataset come from different URDF revisions.
 
 6. **Build and Run All Tests:**
    ```sh
@@ -178,14 +180,16 @@ The coding agent executes the deterministic generators in order and runs the tes
 
 `codegen/generate_dynamics.py` is an offline symbolic compiler:
 - **Kinematics from the `ssik` artifact:** It sources the product-of-exponentials chain (`_JOINT_T_LEFTS`, `_JOINT_AXES`, `_JOINT_T_RIGHTS`) directly from `<arm>_ik.py`, derives closed-form forward kinematics (`fk(q: &[f64; N]) -> [[f64; 4]; 4]`) and the geometric Jacobian (`jacobian(q: &[f64; N]) -> [[f64; N]; 6]`, rows `[Jv; Jw]`), and emits branch-free `sympy.cse()` expressions using `libm::*` transcendentals and `core::f64::consts::PI`.
-- **Manipulator dynamics from the URDF:** When `--urdf <file>` carries `<inertial>` blocks for the actuated links, the compiler aligns the URDF base frame to the `ssik` base frame (`R_base`) and derives the Lagrangian rigid-body dynamics:
+- **Manipulator dynamics from the URDF:** When `--urdf <file>` carries `<inertial>` blocks for the actuated links, the compiler aligns the URDF base frame to the `ssik` base frame (`R_base`) and derives the rigid-body dynamics:
 
 | Function | Returns | Meaning |
 | :--- | :--- | :--- |
 | `gravity(q, g_world)` | `[f64; N]` | Holding torque $\tau = \partial U / \partial q$ for $U = -\sum m_i (g \cdot p_{\text{com},i})$ |
 | `mass_matrix(q)` | `[[f64; N]; N]` | Symmetric joint-space inertia $M = \sum (m_i J_{v,i}^T J_{v,i} + J_{w,i}^T R_i I_i R_i^T J_{w,i})$ |
-| `coriolis(q, qd)` | `[f64; N]` | Velocity-product torque $C(q, \dot{q})\dot{q}$ from the Christoffel symbols of the first kind |
+| `coriolis(q, qd)` | `[f64; N]` | Velocity-product torque $C(q, \dot{q})\dot{q}$ from a recursive Newton-Euler pass with gravity and $\ddot{q}$ set to zero |
 | `inverse_dynamics(q, qd, qdd, g_world)` | `[f64; N]` | Feed-forward torque $\tau = M(q)\ddot{q} + C(q, \dot{q})\dot{q} + g(q)$ |
+
+`gravity` and `mass_matrix` are closed forms passed through `sympy.cse()`. `coriolis` is the recursion itself, written out as a straight-line program: fixed joints are folded so each actuated joint carries one composite body, the forward pass propagates angular velocity, angular acceleration and linear acceleration in link coordinates, the backward pass accumulates force and moment, and every intermediate becomes one `let` (equal lines shared, unused ones dropped). It has no branches or loops, like the other functions, and stays at a few hundred lines for any arm; the Christoffel-symbol expansion of the same term ran to thousands of lines on a 7-DOF arm and took 4–13× longer per `dynamics` call. `codegen/tests/test_generate_dynamics.py` checks the recursion against the Christoffel expansion on small chains.
 
 Writing to `generated_dynamics.rs` also emits the sibling `generated_kinematics.rs` (`pub use super::generated_dynamics::{fk, jacobian, DOF};`) so the CSE expressions are compiled once.
 
