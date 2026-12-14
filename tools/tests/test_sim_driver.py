@@ -76,7 +76,7 @@ def cmd_qd(d, qd):
 
 def test_buffer_lengths_come_from_the_contract(drv):
     m = drv.manifest()
-    assert m["state_len"] == dexforge_ur.state_layout()["len"]
+    assert m["state_len"] >= dexforge_ur.state_layout()["len"]  # CoreState plus the manifest's aux tail
     assert m["command_len"] == dexforge_ur.command_layout()["len"]
     buf, f = state(drv)
     assert len(buf) == m["state_len"]
@@ -396,19 +396,18 @@ def _hold_own_pose(arm_name, q0, cycles=300):
     return d, state(d)[1]
 
 
-def test_cartesian_at_wrist_singularity_holds_and_faults_then_recovers(arm_name):
-    """At q5 = 0 the solver only returns the far shoulder branch (see the Rust test
-    ``wrist_singularity_still_solves``), so commanding the arm its own pose exceeds the IK
-    step bound. The sim must hold the arm still, latch fault 2, and recover on clear_faults().
+def test_cartesian_at_wrist_singularity_holds(arm_name):
+    """At q5 = 0 the solver returns the near branch (see the Rust test
+    ``wrist_singularity_still_solves``), so commanding the arm its own pose holds it still
+    without a fault and does not swing it to another branch.
     """
     q0 = np.array([0.3, -1.0, 1.2, -0.5, 0.0, 0.2])
     d, f = _hold_own_pose(arm_name, q0)
     try:
-        assert f("fault_code")[0] == S.FAULT_IK_STEP_TOO_LARGE
-        np.testing.assert_allclose(f("q")[:6], q0, atol=1e-3)  # held, did not swing to the other branch
+        assert f("fault_code")[0] == S.FAULT_NONE
+        np.testing.assert_allclose(f("q")[:6], q0, atol=1e-3)
 
-        d.clear_faults()
-        d.write_command(cmd_q(d, q0 + 0.05))  # joint motion still works after recovery
+        d.write_command(cmd_q(d, q0 + 0.05))  # joint motion still works from the singularity
         d.step(300)
         assert state(d)[1]("fault_code")[0] == S.FAULT_NONE
         np.testing.assert_allclose(state(d)[1]("q")[:6], q0 + 0.05, atol=2e-3)

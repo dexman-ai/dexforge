@@ -58,8 +58,8 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-build-${{ matrix.oem }}-
 
-      - name: Run OEM Rust tests
-        run: cargo test --release --manifest-path repos/${{ matrix.oem }}/rust/Cargo.toml
+      - name: Run OEM Rust tests (core, plugins and, for UR, the io crate)
+        run: cargo test --release --workspace --manifest-path repos/${{ matrix.oem }}/Cargo.toml
 
   codegen-and-core:
     name: Codegen & Core Tests
@@ -100,4 +100,45 @@ jobs:
 
       - name: Run dexhal workspace Rust tests (core, mock, plugin)
         run: cargo test --release --workspace
+
+  embedded:
+    name: dexhal no_std (thumbv7em-none-eabihf)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7em-none-eabihf
+
+      - name: Build dexhal for the embedded target
+        run: cargo build --release --manifest-path dexhal/Cargo.toml --target thumbv7em-none-eabihf
+
+  tools:
+    name: MuJoCo simulator tools
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install simulator dependencies and arm bindings
+        run: |
+          python -m venv .venv
+          source .venv/bin/activate
+          python -m pip install --upgrade pip
+          python -m pip install numpy scipy lxml mujoco pytest
+          python -m pip install ./tools/sim_bindings ./tools/sim_bindings_lerobot
+
+      - name: Run tools tests
+        run: |
+          source .venv/bin/activate
+          python -m pytest tools/tests -v
 

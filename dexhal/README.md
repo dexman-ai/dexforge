@@ -213,10 +213,10 @@ excited every joint (`4·DOF + 6` for pose samples). See the module docs.
 
 | Role | dexhal item |
 | :-- | :-- |
-| Version & modes | `MAX_DOF` (8), `ContractVersion`, `CONTRACT_VERSION` (0.4.0), `ActiveMode` |
+| Version & modes | `MAX_DOF` (8), `ContractVersion`, `CONTRACT_VERSION` (0.5.0), `ActiveMode` |
 | Static capabilities, read once at boot | `ArmManifest` (from `manifest.yaml`) |
-| Driver → kernel buffer, every cycle | `CoreState` (62 × f64) + aux tail, `CoreStateView` / `CoreStateViewMut` |
-| Kernel → driver buffer, every cycle | `CoreCommand` (109 × f64, no tail), `CoreCommandView` / `CoreCommandViewMut` |
+| Driver → kernel buffer, every cycle | `CoreState` (64 × f64) + aux tail, `CoreStateView` / `CoreStateViewMut` |
+| Kernel → driver buffer, every cycle | `CoreCommand` (111 × f64, no tail), `CoreCommandView` / `CoreCommandViewMut` |
 | Host-side model & dynamics | `ArmMath` (`Send`), `DynamicsState`, `CalibrationData` (95 × f64) |
 | Driver trait | `ArmDriver` (`Send`) |
 
@@ -295,7 +295,7 @@ the log carries the driver's own `inverse_dynamics` as `tau_model`):
 
 ### Buffers
 
-`CoreState` (62 × `f64`) and `CoreCommand` (109 × `f64`) are `#[repr(C)]`
+`CoreState` (64 × `f64`) and `CoreCommand` (111 × `f64`) are `#[repr(C)]`
 all-`f64` structs whose layout is the wire layout. Cartesian wire fields
 (`tcp_pose`, `tcp_twist`, `wrench`, `target_pose`, `target_twist`,
 `target_wrench`) are at the TCP origin in base axes; `CoreCommand::task_frame`

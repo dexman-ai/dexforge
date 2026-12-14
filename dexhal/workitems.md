@@ -116,7 +116,7 @@ straight to `target_q`.
 
 20. Postponed: **Benchmarks.** Measure calibrated FK / Jacobian, IK polish and dynamics
     Postponed: against the uncalibrated path; record the numbers in the README.
-21. Postponed: **Embedded build in CI.** Build dexhal for `thumbv7em-none-eabihf`.
+21. Done: **Embedded build in CI.** Build dexhal for `thumbv7em-none-eabihf` (`embedded` job in `.github/workflows/ci.yml`).
 22. Done: **Declare the minimum Rust version** (1.82), or remove the features that
     require it (inline `const` asserts, `Option::is_none_or`).
 
