@@ -22,12 +22,12 @@ Deliberate changes from UR's file (each one is checked, not silent):
 * **ee_link.** The flange frame ``wrist_3_link -> flange -> tool0`` (z out of the flange)
   composed into one fixed joint; ``ee_link`` and ``tool0`` are the same frame.
 * **Inertia frames.** UR gives some inertial origins a rotation; the tensor is rotated into
-  the link frame so every ``<inertial>`` has ``rpy = 0`` (what the MJCF generator and the
-  dynamics codegen expect).
+  the link frame so every ``<inertial>`` has   ``rpy = 0`` (what the
+    dynamics codegen expects).
 * **Meshes.** UR's collision STLs (simplified, a few hundred KB in total) are used for both
   display and collision. They carry a per-link placement in the URDF; it is baked into the
   vertices so the URDF mesh elements have no origin. The visual ``.dae`` files are not used:
-  MuJoCo cannot load them and they are about 9 MB.
+    they are about 9 MB.
 * **Float noise.** UR derives its model from DH parameters, which leaves a few rounded or
   residual values (for example a roll of 1.570796327, which is pi/2 truncated to 10 digits, and
   offsets of 2e-11 m). Rotation angles within 1e-9 of a multiple of pi/2 are set to that

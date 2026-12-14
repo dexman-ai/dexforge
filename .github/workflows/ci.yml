@@ -116,7 +116,7 @@ jobs:
         run: cargo build --release --manifest-path dexhal/Cargo.toml --target thumbv7em-none-eabihf
 
   tools:
-    name: MuJoCo simulator tools
+    name: Arm math bindings tools
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -129,12 +129,12 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install simulator dependencies and arm bindings
+      - name: Install test dependencies and arm bindings
         run: |
           python -m venv .venv
           source .venv/bin/activate
           python -m pip install --upgrade pip
-          python -m pip install numpy scipy lxml mujoco pytest
+          python -m pip install numpy scipy pytest
           python -m pip install ./tools/sim_bindings ./tools/sim_bindings_lerobot
 
       - name: Run tools tests

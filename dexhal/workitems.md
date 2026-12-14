@@ -635,7 +635,7 @@ Each item below originates from the gap analysis in `c:\code\dexzero\workitems.m
       the seed value, then masked DLS from the seed with the lock at the seed
       value (150 iterations). Every stage returns its first accepted solution,
       so 7-DOF `Near` is nearest only by stage order. The servo path
-      (`sim_driver.py`, README examples) uses `Fast`.
+            (README examples) uses `Fast`.
     - **Contract / plugin.** `ArmMath::ik_one(.., kind)` / `ik_all(.., out)`;
       plugin ABI 4 (`math_ik_one` with a `u8` kind code, `math_ik_all`). A
       short `ik_all` buffer receives as many (nearest) solutions as fit.

@@ -30,12 +30,11 @@ Deliberate changes from upstream's file (each one measured by the tests, not sil
 * **Gripper jaw.** ``moving_jaw`` hangs off ``gripper_link`` as a side branch and would be
   ignored by the base-to-flange dynamics. Its mass and inertia (0.012 kg) are composed into
   ``gripper_link`` with the jaw at its q = 0 pose, and the jaw joint/link are removed.
-* **Inertia frames.** Every ``<inertial>`` has ``rpy = 0`` (what the MJCF generator and the
-  dynamics codegen expect); upstream's already are, and the composed gripper inertia is
+* **Inertia frames.** Every ``<inertial>`` has ``rpy = 0`` (what the
+  dynamics codegen expects); upstream's already are, and the composed gripper inertia is
   expressed in the link axes.
 * **Frame link.** ``gripper_frame_link`` (the end-effector frame) is a pure frame: upstream gives
-  it a mass of 1e-9 kg and an all-zero inertia tensor (not a physical inertia; MuJoCo rejects
-  it) and a stray ``<origin>`` inside the ``<link>``. Both are removed.
+  it a mass of 1e-9 kg and an all-zero inertia tensor   (not a physical inertia) and a stray ``<origin>`` inside the ``<link>``. Both are removed.
 * **Meshes.** All of a link's visual STLs (and the jaw's, for ``gripper_link``) are placed
   by their visual origins, merged into one STL per link and decimated by vertex clustering
   (``MESH_CELL``). The URDF mesh elements therefore have no origin. Collision elements are

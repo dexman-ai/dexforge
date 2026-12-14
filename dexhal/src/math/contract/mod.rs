@@ -261,8 +261,9 @@ pub trait ArmMath: Send {
         kind: IkKind,
     ) -> Option<[f64; MAX_DOF]>;
 
-    /// Every joint solution reaching `target_pose` ([`Arm::ik_all`]), sorted
-    /// nearest-first to `q_seed` when given. Writes them to the front of `out`
+    /// Every joint solution reaching `target_pose` ([`Arm::ik_all`]); with
+    /// `q_seed`, each joint on the seed's 2π turn when the limits allow and
+    /// least joint travel from the seed first. Writes them to the front of `out`
     /// and returns how many were written (0 if unreachable). A buffer shorter
     /// than the solution count receives the nearest `out.len()` solutions
     /// (size it to the arm's maximum, `MAX`, to receive all of them).

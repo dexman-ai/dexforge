@@ -4,8 +4,7 @@
 //! The real arm is a chain of Feetech STS3215 servos on a serial bus, normally driven from
 //! Python by LeRobot (`lerobot`'s `SO101Follower`). A Rust serial driver would be built from the
 //! Feetech protocol documentation, which was not provided; until then `connect`, `disconnect`,
-//! `read_states` and `write_command` return [`ArmError::NotSupported`]. The MuJoCo simulator
-//! (`tools/sim_driver.py`) implements this same contract against a physics model instead.
+//! `read_states` and `write_command` return [`ArmError::NotSupported`].
 
 use dexhal::math::{Arm, ArmDriver, ArmError, ArmManifest, ArmMath, ManifestError};
 

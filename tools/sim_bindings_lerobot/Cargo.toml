@@ -2,7 +2,7 @@
 name = "dexforge-sim-bindings-lerobot"
 version = "0.1.0"
 edition = "2021"
-description = "Python bindings of the generated SO-ARM101 math for the MuJoCo simulator (tools/sim_driver.py). Not part of the product crates."
+description = "Python bindings of the generated SO-ARM101 math for the DexForge tools (tools/tests). Not part of the product crates."
 license = "BSD-3-Clause"
 publish = false
 

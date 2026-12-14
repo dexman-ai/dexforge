@@ -1,6 +1,6 @@
 # sim bindings (LeRobot)
 
-Sim-only Python bindings of the generated SO-ARM101 math, used by `tools/sim_driver.py`. Same code as
+Python bindings of the generated SO-ARM101 math, used by `tools/tests`. Same code as
 `tools/sim_bindings` (shared `common.rs`), built for this vendor's arms. Not part of the OEM crates.
 
 ```

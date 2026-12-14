@@ -8,5 +8,5 @@ Meshes: BSD 3-Clause, Universal Robots A/S (see `LICENSE`).
 
 UR's per-link placement of each mesh is baked into the vertices, so the URDF mesh elements have
 no origin. The simplified collision meshes are used for display too (UR's visual `.dae` files are
-large and MuJoCo cannot load them). File names match the URDF mesh names (`base`, `shoulder`,
+large). They are used by `tools/visualize_ik.py`. File names match the URDF mesh names (`base`, `shoulder`,
 `upperarm`, `forearm`, `wrist1`, `wrist2`, `wrist3`).

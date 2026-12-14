@@ -102,8 +102,9 @@ what the servo contract uses) runs a seeded refinement first and may return a
 non-nearest root; `IkKind::Near` prefers the closest candidate the driver can
 produce, at higher cost (exact for 6-DOF, approximate by stage order for
 7-DOF).
-`ik_all` copies as many solutions as the output buffer holds (the nearest
-ones when seeded); size it to the arm's maximum to receive them all.
+`ik_all` copies as many solutions as the output buffer holds (when seeded,
+each joint on the seed's 2π turn where the limits allow, least joint travel
+first); size it to the arm's maximum to receive them all.
 `ik_one` moves each joint to the 2π turn nearest the seed when the limits
 allow, and discards every proposed solution (checked after polishing) with
 a joint more than `IK_DEFAULT_MAX_JOINT_STEP` (π/2) from the seed, or (7-DOF)

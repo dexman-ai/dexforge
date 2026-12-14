@@ -8,6 +8,8 @@
 //! * [`respect_limits`] — drop solutions outside joint-limit ranges
 //! * [`wrap_to_limits`] — try `q ± 2π` integer wraps to bring into range
 //! * [`nearest_to_seed`] — sort solutions by wrap-to-pi joint-space distance
+//! * [`unwrap_to_seed`] — move joints by whole turns onto the seed's turn
+//! * [`nearest_travel_to_seed`] — unwrap, then sort by actual joint travel
 //!
 //! # `no_std`
 //!
@@ -90,6 +92,57 @@ pub fn wrap_to_limits<const N: usize>(
                 }
             }
         }
+    }
+}
+
+/// Move each joint of `q` by whole turns to the value nearest `seed`
+/// (`seed + wrap_to_pi(q - seed)`) when that value satisfies `limits`.
+///
+/// The pose is unchanged (revolute joints), but the joint vector lands on
+/// the seed's turn, so commanding it does not rotate a joint by ~2π.
+#[inline]
+pub fn unwrap_to_seed<const N: usize>(q: &mut [f64; N], seed: &[f64; N], limits: &[JointLimit; N]) {
+    for i in 0..N {
+        let near = seed[i] + wrap_to_pi(q[i] - seed[i]);
+        if limits[i].is_none_or(|(lo, hi)| near >= lo && near <= hi) {
+            q[i] = near;
+        }
+    }
+}
+
+/// [`unwrap_to_seed`] every solution, then sort them by ascending joint
+/// travel from `seed` (plain L2, not modulo 2π).
+///
+/// Unlike [`nearest_to_seed`] this ranks by the motion that commanding the
+/// solution actually takes: when a limit stops a joint from being moved onto
+/// the seed's turn, that joint really has to travel the long way round.
+/// Stable: ties preserve input order.
+pub fn nearest_travel_to_seed<const N: usize>(
+    solutions: &mut [[f64; N]],
+    count: usize,
+    seed: &[f64; N],
+    limits: &[JointLimit; N],
+) {
+    for q in solutions[..count].iter_mut() {
+        unwrap_to_seed(q, seed, limits);
+    }
+    let travel = |q: &[f64; N]| {
+        let mut sum = 0.0;
+        for i in 0..N {
+            let d = q[i] - seed[i];
+            sum += d * d;
+        }
+        sum
+    };
+    for i in 1..count {
+        let key = solutions[i];
+        let key_dist = travel(&key);
+        let mut j = i;
+        while j > 0 && travel(&solutions[j - 1]) > key_dist {
+            solutions[j] = solutions[j - 1];
+            j -= 1;
+        }
+        solutions[j] = key;
     }
 }
 
@@ -238,6 +291,20 @@ mod tests {
         );
         let expected = 7.0 - 2.0 * PI;
         assert!((sols[0][0] - expected).abs() < 1e-10);
+    }
+
+    #[test]
+    fn nearest_travel_to_seed_ranks_by_motion_after_unwrapping() {
+        let limits = [Some((-2.0 * PI, 2.0 * PI)), None];
+        let seed = [6.0, 0.0];
+        // Joint 0 at 0.05 is 0.33 rad from the seed modulo 2π, but its seed
+        // turn (6.33) is past +2π: commanding it travels ~5.95 rad.
+        // Joint 1 of the second is one turn up but unlimited, so it unwraps.
+        let mut sols = [[0.05, 0.0], [5.0, 2.0 * PI + 1.0]];
+        assert!(wrap_distance(&sols[0], &seed) < wrap_distance(&sols[1], &seed));
+        nearest_travel_to_seed(&mut sols, 2, &seed, &limits);
+        assert!((sols[0][0] - 5.0).abs() < 1e-12 && (sols[0][1] - 1.0).abs() < 1e-12);
+        assert!((sols[1][0] - 0.05).abs() < 1e-12);
     }
 
     #[test]

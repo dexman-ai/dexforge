@@ -6,7 +6,7 @@ build-backend = "maturin"
 name = "dexforge-sim-bindings-lerobot"
 version = "0.1.0"
 requires-python = ">=3.9"
-description = "Generated SO-ARM101 math (IK, FK, dynamics, manifest, buffer layouts) for the MuJoCo simulator."
+description = "Generated SO-ARM101 math (IK, FK, dynamics, manifest, buffer layouts) for the DexForge tools."
 
 [tool.maturin]
 module-name = "dexforge_lerobot"
