@@ -246,6 +246,18 @@ fn independent_math_is_configurable() {
 }
 
 #[test]
+fn independent_math_reports_its_tcp() {
+    let mut math = plugin().create_math(b"").unwrap();
+    assert_eq!(math.tcp_offset(), [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+    let pose = [0.01, -0.02, 0.15, 0.0, 0.0, 0.3826834323650898, 0.9238795325112867];
+    math.apply_tcp_offset(pose).unwrap();
+    let got = math.tcp_offset();
+    for (g, p) in got.iter().zip(pose) {
+        assert!((g - p).abs() < 1e-12, "{got:?}");
+    }
+}
+
+#[test]
 fn loaded_driver_is_send() {
     fn assert_send<T: Send>() {}
     assert_send::<LoadedDriver>();

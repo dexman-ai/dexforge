@@ -306,6 +306,9 @@ pub trait ArmMath: Send {
         inertia: [f64; 9],
     ) -> Result<(), ModelError>;
 
+    /// The flange → TCP transform in use.
+    fn tcp_offset(&self) -> [f64; 7];
+
     /// Set the flange → TCP transform.
     fn apply_tcp_offset(&mut self, pose: [f64; 7]) -> Result<(), ModelError>;
 
@@ -485,6 +488,10 @@ impl<A: ArmModel<DOF, MAX>, const DOF: usize, const MAX: usize> ArmMath for Arm<
         inertia: [f64; 9],
     ) -> Result<(), ModelError> {
         self.set_payload(Payload::from_contract(mass_kg, com, inertia)?)
+    }
+
+    fn tcp_offset(&self) -> [f64; 7] {
+        pose_to_xyz_quat(self.tcp())
     }
 
     fn apply_tcp_offset(&mut self, pose: [f64; 7]) -> Result<(), ModelError> {

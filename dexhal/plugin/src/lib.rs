@@ -71,7 +71,8 @@ pub use host::{LoadedDriver, LoadedMath, Plugin, PluginError};
 /// v7: `math_create` takes the driver's config blob, so the planner's model
 /// is configured like the driver's (e.g. from the same saved model file);
 /// `tare_wrench_native`.
-pub const ABI_VERSION: u32 = 7;
+/// v8: `math_tcp_offset`.
+pub const ABI_VERSION: u32 = 8;
 
 /// Name of the entry point a driver library exports (an [`EntryFn`]).
 pub const ENTRY_SYMBOL: &str = "dexhal_plugin_entry";
@@ -725,6 +726,7 @@ pub struct PluginVTable {
         com: *const [f64; 3],
         inertia: *const [f64; 9],
     ) -> FfiResult,
+    pub math_tcp_offset: unsafe extern "C" fn(math: MathHandle, out: *mut [f64; 7]) -> bool,
     pub math_apply_tcp_offset:
         unsafe extern "C" fn(math: MathHandle, pose: *const [f64; 7]) -> FfiResult,
     pub math_apply_gravity:

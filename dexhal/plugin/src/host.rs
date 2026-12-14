@@ -485,6 +485,13 @@ impl ArmMath for LoadedMath {
         self.model_call(|h| unsafe { f(h, mass_kg, &com, &inertia) })
     }
 
+    fn tcp_offset(&self) -> [f64; 7] {
+        // SAFETY: live handle and valid pointer.
+        self.query(|h, out| unsafe { (self.vtable.math_tcp_offset)(h, out) })
+            // Only a plugin panic gets here; report no offset, as `dof` reports 0.
+            .unwrap_or([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+    }
+
     fn apply_tcp_offset(&mut self, pose: [f64; 7]) -> Result<(), ModelError> {
         let f = self.vtable.math_apply_tcp_offset;
         // SAFETY: live handle and valid pointer.

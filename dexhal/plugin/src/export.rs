@@ -456,6 +456,11 @@ unsafe extern "C" fn math_apply_payload<T: PluginDriver>(
     guard(|| Ok(unsafe { math_mut::<T>(h).apply_payload(mass_kg, *com, *inertia) }?))
 }
 
+unsafe extern "C" fn math_tcp_offset<T: PluginDriver>(h: MathHandle, out: *mut [f64; 7]) -> bool {
+    // SAFETY: live handle and valid pointer.
+    unsafe { query(out, || Some(math_ref::<T>(h).tcp_offset())) }
+}
+
 unsafe extern "C" fn math_apply_tcp_offset<T: PluginDriver>(
     h: MathHandle,
     pose: *const [f64; 7],
@@ -577,6 +582,7 @@ pub const fn vtable<T: PluginDriver>() -> PluginVTable {
         math_pose_residual: math_pose_residual::<T>,
         math_external_wrench: math_external_wrench::<T>,
         math_apply_payload: math_apply_payload::<T>,
+        math_tcp_offset: math_tcp_offset::<T>,
         math_apply_tcp_offset: math_apply_tcp_offset::<T>,
         math_apply_gravity: math_apply_gravity::<T>,
         math_apply_calibration: math_apply_calibration::<T>,
