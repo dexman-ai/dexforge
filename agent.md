@@ -118,6 +118,8 @@ Each driver implements:
 - FK verification after each algebraic solve: `frob_diff(compute_fk(&q), &target) < policy.fk_atol`
 - De-duplication modulo 2π using `wrap_to_pi`.
 
+**Generated vs. hand-translated IK**: categories 2–4 bake their constants with a `codegen/generate_code.py` (Rizon: the shared `drivers/rizon_codegen/`), so fix the generator and regenerate rather than editing `consts.rs` / `pq.rs`. The UR arms (category 1, SP6) have **no generator**: `repos/dexforge-ur/rust/src/drivers/ur_common.rs` is a direct hand translation of the ssik `_solve_algebraic` block, with a per-arm `const MODEL` of literals. Add the next UR arm as a new `MODEL` (not a generator or solver copy), make edits there by hand while keeping them traceable to the artifact, and validate with both arms' reference datasets. See the module docs of `ur_common.rs`.
+
 ## Translation Guidelines
 
 For detailed translation guidance, refer to `codegen/translate_ssik_artifact.md` (critical for Python-to-Rust ports).
