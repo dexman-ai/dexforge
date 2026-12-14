@@ -3,7 +3,8 @@
 You are a coding agent producing (or extending) the vendor crate
 `repos/dexforge-<oem>/` for one arm `<arm>`. Work autonomously with your own
 file and shell tools; run every command from the repository root. You are done
-only when `cargo test --manifest-path repos/dexforge-<oem>/Cargo.toml` passes.
+only when `cargo test --manifest-path repos/dexforge-<oem>/Cargo.toml` passes
+and the arm's run-time plugin `plugins/<arm>` builds (Step 2, Step 4).
 
 Read first: [`README.md`](README.md) (architecture and target layout),
 [`dexhal/README.md`](../dexhal/README.md) (driver contract),
@@ -104,6 +105,29 @@ and `nominal_chain()`. Existing files are kept unless `--force`; use
 `--only arm.rs` after changing the URDF or artifact. Follow the printed
 "next steps".
 
+It also writes the arm's **run-time plugin** `plugins/<arm>/` (`Cargo.toml` +
+`src/lib.rs`): a `cdylib` named `dexforge_<oem>_<arm>` (package
+`dexforge-<oem>-<arm>-plugin`, `_` → `-`) that calls
+`dexhal_plugin::export_plugin!(<Arm>Driver)`. The scaffold adds `"plugins/<arm>"` to the
+vendor workspace `members`. The matching `impl dexhal_plugin::PluginDriver for <Arm>Driver`
+is in the scaffolded `driver.rs`, behind `#[cfg(feature = "plugin")]`. Hosts such as dexzero
+load arms only this way: they have no compile-time dependency on any OEM crate. An arm without
+a plugin can't be used, even in simulation. The scaffold only creates the vendor
+`rust/Cargo.toml` when it is missing. If an existing vendor crate has no `plugin` feature, add
+it by hand, as every in-repo vendor crate has:
+
+```toml
+[features]
+plugin = ["std", "dep:dexhal-plugin"]
+
+[dependencies]
+dexhal-plugin = { path = "../../../dexhal/plugin", optional = true }
+```
+
+Use `--only plugin` to (re)create just the plugin crate for an arm scaffolded before this step
+existed. Then paste the `PluginDriver` impl from
+[`templates/arm/driver.rs.tmpl`](templates/arm/driver.rs.tmpl) into its `driver.rs`.
+
 ## Step 3 — agent translation
 
 1. **`ik_solver.rs`.** Translate `codegen/<arm>_ik.py` following
@@ -160,7 +184,11 @@ and `nominal_chain()`. Existing files are kept unless `--force`; use
    driver): reject wrong buffer lengths with `ArmError`, fill `CoreState` via
    the zero-copy views, honour `manifest().control_modes`, and keep sockets /
    SDK calls behind `feature = "std"`, with any FFI in the wrapper crate (see
-   Hard rules).
+   Hard rules). Keep the scaffolded `PluginDriver` impl. If the driver gains a
+   constructor argument (host, options), parse it from the `create(config, clock)` blob and
+   keep the `clock` for deadlines; see `repos/dexforge-ur/rust/src/ur/plugin.rs`.
+   `create_math` must keep working without hardware, because simulation uses only the
+   manifest and the model.
 
 ## Step 4 — generate and verify
 
@@ -173,7 +201,14 @@ python $D/codegen/generate_test_data.py
 python codegen/generate_dynamics_test_data.py --urdf $D/<arm>.urdf --base <base> --ee <ee> \
     --output-dir $D --arm <arm> --samples 1000 --seed 0  # only when HAS_DYNAMICS
 cargo test --manifest-path repos/dexforge-<oem>/Cargo.toml
+cargo build --release --manifest-path repos/dexforge-<oem>/Cargo.toml --workspace  # plugins/<arm> cdylib
 ```
+
+The last command produces `repos/dexforge-<oem>/target/release/dexforge_<oem>_<arm>.{dll,so,dylib}`.
+To check that it loads and simulates in dexzero, run dexzero's
+`kernel/tests/horizon_bench.rs` with `DEXZERO_PLUGIN_PATH=<that dir>` and
+`DEXZERO_BENCH_PLUGINS=dexforge_<oem>_<arm>` (`cargo test --release -p dexzero-kernel
+--test horizon_bench -- --ignored --nocapture`).
 
 `generate_dynamics.py` writes `generated_dynamics.rs` (FK, Jacobian and,
 with a URDF, the dynamics). Without `<inertial>` data the scaffold sets

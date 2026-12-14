@@ -587,6 +587,11 @@ reference export (`mock/rust/src/plugin.rs`); its tests in
 `dexforge_mock_core` dynamically (`cargo build --release -p dexforge-mock-core`
 first).
 
+Every OEM arm ships the same way. `repos/dexforge-<oem>/plugins/<arm>` is a `cdylib`
+named `dexforge_<oem>_<arm>`, built by `cargo build --release --workspace` in the vendor
+repo. It exports the arm's driver, and the core crate's `plugin` feature provides the
+driver's `PluginDriver` impl. `codegen/scaffold.py` generates both for new arms.
+
 The host clock crosses the boundary as a `HostClock` (`extern "C" fn() -> f64`)
 passed to `driver_create`: `no_std` drivers stamp `receive_time` and any other
 host-side time with it. `create_driver` passes `dexhal_plugin::perf_counter`

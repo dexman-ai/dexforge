@@ -105,6 +105,8 @@ def test_scaffold_writes_the_crate_layout(ur5_scaffold):
         lay.driver_dir / "ur5.urdf",
         lay.codegen_dir / "ur5_ik.py",
         lay.codegen_dir / "generate_test_data.py",
+        lay.plugin_dir / "Cargo.toml",
+        lay.plugin_dir / "src" / "lib.rs",
     ]
     for path in expected:
         assert path.is_file(), path
@@ -144,6 +146,41 @@ def test_scaffold_registers_the_arm(ur5_scaffold):
     assert (lay.crate_dir / "src" / target).resolve() == (_REPO / "dexhal" / "conformance" / "datasets.rs").resolve()
     driver = (lay.driver_dir / "driver.rs").read_text(encoding="utf-8")
     assert 'include_str!("../../../manifest.yaml")' in driver
+
+
+def test_scaffold_writes_the_plugin(ur5_scaffold):
+    lay = ur5_scaffold.layout
+    workspace = (lay.vendor_dir / "Cargo.toml").read_text(encoding="utf-8")
+    assert 'members = ["rust", "plugins/ur5"]' in workspace
+    core = (lay.crate_dir / "Cargo.toml").read_text(encoding="utf-8")
+    assert 'plugin = ["std", "dep:dexhal-plugin"]' in core
+    plugin = (lay.plugin_dir / "Cargo.toml").read_text(encoding="utf-8")
+    assert 'name = "dexforge-ur-ur5-plugin"' in plugin
+    assert 'name = "dexforge_ur_ur5"' in plugin
+    assert 'crate-type = ["rlib", "cdylib"]' in plugin
+    assert 'dexforge-ur-core = { path = "../../rust", features = ["plugin"] }' in plugin
+    dep = re.search(r'dexhal-plugin = \{ path = "([^"]+)" \}', plugin).group(1)
+    assert (lay.plugin_dir / dep).resolve() == (_REPO / "dexhal" / "plugin").resolve()
+    lib = (lay.plugin_dir / "src" / "lib.rs").read_text(encoding="utf-8")
+    assert "pub type Driver = dexforge_ur_core::Ur5Driver;" in lib
+    assert "dexhal_plugin::export_plugin!(Driver);" in lib
+    driver = (lay.driver_dir / "driver.rs").read_text(encoding="utf-8")
+    assert '#[cfg(feature = "plugin")]\nimpl dexhal_plugin::PluginDriver for Ur5Driver {' in driver
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ('[workspace]\nmembers = ["rust"]\n', '[workspace]\nmembers = ["rust", "plugins/a"]\n'),
+        ('[workspace]\nmembers = ["rust", "plugins/a"]\n', '[workspace]\nmembers = ["rust", "plugins/a"]\n'),
+        ('[workspace]\nmembers = [\n    "rust",\n]\n', '[workspace]\nmembers = [\n    "rust", "plugins/a"]\n'),
+    ],
+)
+def test_add_workspace_member(tmp_path, before, after):
+    path = tmp_path / "Cargo.toml"
+    path.write_text(before, encoding="utf-8")
+    S._add_workspace_member(path, "plugins/a", [])
+    assert path.read_text(encoding="utf-8") == after
 
 
 def test_scaffold_manifest_draft(ur5_scaffold):

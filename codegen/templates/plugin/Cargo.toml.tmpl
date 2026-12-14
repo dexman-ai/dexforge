@@ -1,0 +1,17 @@
+[package]
+name = "dexforge-{{oem}}-{{arm_package}}-plugin"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "dexhal plugin: {{oem_title}} {{arm_title}}"
+license = "BSD-3-Clause"
+publish = false
+
+[lib]
+name = "dexforge_{{oem_ident}}_{{arm}}"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+dexforge-{{oem}}-core = { path = "../../rust", features = ["plugin"] }
+dexhal-plugin = { path = "{{dexhal_plugin_path_from_plugin}}" }

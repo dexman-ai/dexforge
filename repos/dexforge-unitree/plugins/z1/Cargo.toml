@@ -1,0 +1,17 @@
+[package]
+name = "dexforge-unitree-z1-plugin"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "dexhal plugin: Unitree Z1"
+license = "BSD-3-Clause"
+publish = false
+
+[lib]
+name = "dexforge_unitree_z1"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+dexforge-unitree-core = { path = "../../rust", features = ["plugin"] }
+dexhal-plugin = { path = "../../../../dexhal/plugin" }

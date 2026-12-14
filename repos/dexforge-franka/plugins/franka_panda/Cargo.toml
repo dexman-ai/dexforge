@@ -1,0 +1,17 @@
+[package]
+name = "dexforge-franka-franka-panda-plugin"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "dexhal plugin: Franka Franka Panda"
+license = "BSD-3-Clause"
+publish = false
+
+[lib]
+name = "dexforge_franka_franka_panda"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+dexforge-franka-core = { path = "../../rust", features = ["plugin"] }
+dexhal-plugin = { path = "../../../../dexhal/plugin" }

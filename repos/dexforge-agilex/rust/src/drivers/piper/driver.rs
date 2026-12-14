@@ -72,6 +72,20 @@ impl ArmDriver for PiperDriver {
     }
 }
 
+/// Run-time loading: `plugins/piper` exports this driver from a `cdylib`
+/// (`dexhal_plugin::export_plugin!`). The driver takes no configuration yet,
+/// so the config blob is ignored.
+#[cfg(feature = "plugin")]
+impl dexhal_plugin::PluginDriver for PiperDriver {
+    fn create(_config: &[u8], _clock: dexhal::math::HostClock) -> Result<Self, ArmError> {
+        Self::new().map_err(|_| ArmError::Fault("piper manifest is invalid"))
+    }
+
+    fn create_math(_config: &[u8]) -> Result<std::boxed::Box<dyn ArmMath>, ArmError> {
+        Ok(std::boxed::Box::new(Arm::<Piper, DOF, MAX_SOLUTIONS>::new()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
