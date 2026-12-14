@@ -202,9 +202,8 @@ def generate_arm_rs(info: ArtifactInfo, artifact: Path, has_dynamics: bool) -> s
         )
 
     dynamics_impl = ""
-    modules = ["generated_kinematics", "ik_solver"]
+    modules = ["generated_dynamics", "ik_solver"]
     if has_dynamics:
-        modules.insert(0, "generated_dynamics")
         dynamics_impl = """
     #[inline]
     fn flange_gravity(q: &[f64; DOF], gravity: &[f64; 3]) -> [f64; DOF] {
@@ -444,11 +443,24 @@ def scaffold(
         "baked_mods": "".join(f"pub mod {Path(f).stem};\n" for f in info.baked_files)
         if info.generate_code
         else "",
-        "dynamics_parity": "\n#[cfg(test)]\nmod dynamics_parity;\n" if has_dynamics else "",
+        "dynamics_parity": (
+            "\n#[cfg(test)]\nmod dynamics_parity {\n"
+            "    #[test]\n"
+            "    fn matches_pinocchio_gravity_mass_coriolis_and_inverse_dynamics() {\n"
+            f"        crate::datasets::check_dynamics::<super::{name}, {{ super::DOF }}, {{ super::MAX_SOLUTIONS }}>(\n"
+            '            include_bytes!("dynamics_test_data.bin"),\n'
+            "            &crate::datasets::DEFAULT_GRAVITY,\n"
+            "        );\n"
+            "    }\n"
+            "}\n"
+        )
+        if has_dynamics
+        else "",
         "n_cases": n_cases,
         "script_path": _rel(layout.codegen_dir / "generate_test_data.py", repo_root),
         "crate_ident": f"dexforge_{oem.replace('-', '_')}_core",
         "perf_harness": _rel_any(dexhal_dir / "perf" / "arm_timing.rs", layout.crate_dir / "tests"),
+        "datasets_path": _rel_any(dexhal_dir / "conformance" / "datasets.rs", layout.crate_dir / "src"),
     }
 
     def emit(key: str, path: Path, text_fn, always: bool = False) -> None:

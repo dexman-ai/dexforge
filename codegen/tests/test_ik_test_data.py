@@ -72,7 +72,6 @@ class IkTestDataTests(unittest.TestCase):
             driver_dir = root / "repos" / "dexforge-ur" / "rust" / "src" / "drivers" / "ur5"
             ik_test_data.write_ik_test_data(
                 driver_dir=driver_dir,
-                arm="ur5",
                 dof=6,
                 cases=[
                     ik_test_data.IKCase(

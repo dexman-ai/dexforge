@@ -22,9 +22,9 @@ independent ground truth with **Pinocchio**
   - inverse-dynamics torque ``tau = rnea(q, qd, qdd)``
 
 * Write a compact little-endian ``f64`` binary blob
-  (``dynamics_test_data.bin``) plus a thin ``#![no_std]`` Rust loader
-  (``dynamics_test_data.rs``). The driver's dynamics parity test compares
-  dexforge against this golden reference — **Pinocchio is not needed to run
+  (``dynamics_test_data.bin``). The driver's ``dynamics_parity`` test (in its
+  ``mod.rs``) compares dexforge against this golden reference through the
+  shared ``dexhal/conformance/datasets.rs`` — **Pinocchio is not needed to run
   the tests**.
 
 ## Conventions (read before trusting a mismatch)
@@ -40,6 +40,8 @@ acceleration vector (default ``[0, 0, -9.81]``). Pinocchio stores it on
 ``model.gravity.linear``; dexforge takes it as the ``gravity`` / ``g_world``
 argument to ``gravity`` and ``inverse_dynamics``. A flipped sign looks like
 every gravity torque (and the static part of inverse dynamics) flipping sign.
+With a non-default ``--gravity``, pass the printed vector to the arm's
+``check_dynamics`` call instead of ``DEFAULT_GRAVITY``.
 
 **Same URDF.** The Pinocchio model and the generated Rust must be sourced from
 the *same* URDF the driver was built from, so the only thing under test is the
@@ -412,291 +414,15 @@ def _pack_cases(dof: int, cases: Sequence) -> bytes:
     return b"".join(parts)
 
 
-def emit_rust_loader(
-    arm: str,
-    dof: int,
-    n_cases: int,
-    gravity: Tuple[float, float, float],
-    joint_names: Sequence[str],
-    bin_filename: str,
-) -> str:
-    """Thin ``#![no_std]`` Rust module that `include_bytes!` the binary blob."""
-    # q,qd,qdd,g (4*dof) + M (dof*dof) + c,tau (2*dof)
-    floats_per_case = 6 * dof + dof * dof
-    names_list = ", ".join(f'"{n}"' for n in joint_names)
-    g_lit = ", ".join(_format_f64(v) for v in gravity)
-    out: List[str] = []
-    out.append(f"//! Auto-generated Pinocchio dynamics ground truth for the {arm}.")
-    out.append("//!")
-    out.append("//! Binary layout of `dynamics_test_data.bin` (little-endian `f64`):")
-    out.append("//! for each of [`N_CASES`] cases, concatenated:")
-    out.append(
-        f"//!   `q[{dof}]`, `qd[{dof}]`, `qdd[{dof}]`, `gravity_torque[{dof}]`,"
-    )
-    out.append(
-        f"//!   `mass_matrix[{dof}*{dof}]` (row-major), `coriolis_torque[{dof}]`,"
-    )
-    out.append(f"//!   `inverse_dynamics_torque[{dof}]`.")
-    out.append("//!")
-    out.append("//! ## Conventions")
-    out.append("//!")
-    out.append(
-        "//! * **Joint order** (Pinocchio `nv` / URDF actuated): "
-        + ", ".join(joint_names)
-        + "."
-    )
-    out.append(
-        "//! * **Gravity** base-frame vector: "
-        f"[{g_lit}] — must match the argument passed to dexforge "
-        "`gravity` / `inverse_dynamics`."
-    )
-    out.append("//!")
-    out.append("//! Do not edit by hand. Regenerate with:")
-    out.append("//! ```text")
-    out.append("//! pip install pin numpy")
-    out.append(
-        "//! python codegen/generate_dynamics_test_data.py \\"
-    )
-    out.append(
-        f"//!     --urdf <path/to/{arm}.urdf> --output-dir <driver-dir> \\"
-    )
-    out.append(f"//!     --arm {arm} --samples {n_cases} --seed 0")
-    out.append("//! ```")
-    out.append("")
-    out.append("#![allow(clippy::all)]")
-    out.append("")
-    out.append(f"/// Degrees of freedom of the {arm}.")
-    out.append(f"pub const DOF: usize = {dof};")
-    out.append("")
-    out.append("/// Number of Pinocchio ground-truth samples in the binary blob.")
-    out.append(f"pub const N_CASES: usize = {n_cases};")
-    out.append("")
-    out.append("/// `f64` count per case (see module docs for field layout).")
-    out.append(f"pub const FLOATS_PER_CASE: usize = {floats_per_case};")
-    out.append("")
-    out.append("/// Gravity vector baked into this dataset (base frame).")
-    out.append(f"pub const GRAVITY: [f64; 3] = [{g_lit}];")
-    out.append("")
-    out.append("/// Pinocchio / URDF actuated joint names in index order.")
-    out.append(f"pub const JOINT_NAMES: [&str; {dof}] = [{names_list}];")
-    out.append("")
-    out.append("/// Raw little-endian `f64` payload (`N_CASES * FLOATS_PER_CASE` values).")
-    out.append(f'pub static RAW: &[u8] = include_bytes!("{bin_filename}");')
-    out.append("")
-    out.append("/// One decoded ground-truth sample.")
-    out.append("#[derive(Clone, Copy, Debug)]")
-    out.append("pub struct Case {")
-    out.append(f"    pub q: [f64; {dof}],")
-    out.append(f"    pub qd: [f64; {dof}],")
-    out.append(f"    pub qdd: [f64; {dof}],")
-    out.append(f"    pub gravity_torque: [f64; {dof}],")
-    out.append(f"    pub mass_matrix: [[f64; {dof}]; {dof}],")
-    out.append(f"    pub coriolis_torque: [f64; {dof}],")
-    out.append(f"    pub inverse_dynamics_torque: [f64; {dof}],")
-    out.append("}")
-    out.append("")
-    out.append("#[inline]")
-    out.append("fn read_f64(bytes: &[u8], idx: usize) -> f64 {")
-    out.append("    let start = idx * 8;")
-    out.append("    let mut buf = [0u8; 8];")
-    out.append("    buf.copy_from_slice(&bytes[start..start + 8]);")
-    out.append("    f64::from_le_bytes(buf)")
-    out.append("}")
-    out.append("")
-    out.append("#[inline]")
-    out.append(f"fn read_vec(bytes: &[u8], offset: usize) -> [f64; {dof}] {{")
-    out.append(f"    let mut out = [0.0f64; {dof}];")
-    out.append(f"    for i in 0..{dof} {{")
-    out.append("        out[i] = read_f64(bytes, offset + i);")
-    out.append("    }")
-    out.append("    out")
-    out.append("}")
-    out.append("")
-    out.append("/// Decode ground-truth case `index` (`0 .. N_CASES`).")
-    out.append("pub fn case(index: usize) -> Case {")
-    out.append('    assert!(index < N_CASES, "dynamics_test_data case index out of range");')
-    out.append("    let base = index * FLOATS_PER_CASE;")
-    out.append("    // Sanity: blob length matches the declared layout.")
-    out.append("    debug_assert_eq!(RAW.len(), N_CASES * FLOATS_PER_CASE * 8);")
-    out.append(f"    let q = read_vec(RAW, base);")
-    out.append(f"    let qd = read_vec(RAW, base + {dof});")
-    out.append(f"    let qdd = read_vec(RAW, base + {2 * dof});")
-    out.append(f"    let gravity_torque = read_vec(RAW, base + {3 * dof});")
-    out.append(f"    let mut mass_matrix = [[0.0f64; {dof}]; {dof}];")
-    out.append(f"    let m_off = base + {4 * dof};")
-    out.append(f"    for r in 0..{dof} {{")
-    out.append(f"        for c in 0..{dof} {{")
-    out.append(f"            mass_matrix[r][c] = read_f64(RAW, m_off + r * {dof} + c);")
-    out.append("        }")
-    out.append("    }")
-    out.append(f"    let coriolis_torque = read_vec(RAW, base + {4 * dof + dof * dof});")
-    out.append(
-        f"    let inverse_dynamics_torque = read_vec(RAW, base + {5 * dof + dof * dof});"
-    )
-    # Offsets: q@0, qd@dof, qdd@2dof, g@3dof, M@4dof, c@(4dof+dof²), τ@(5dof+dof²)
-    out.append(
-        "    Case { q, qd, qdd, gravity_torque, mass_matrix, coriolis_torque, inverse_dynamics_torque }"
-    )
-    out.append("}")
-    out.append("")
-    return "\n".join(out)
+def rust_gravity_arg(gravity: Sequence[float]) -> str:
+    """Gravity argument for the arm's ``crate::datasets::check_dynamics`` call.
 
-
-def emit_dynamics_parity_rs(arm: str, dof: int) -> str:
-    """Emit a DOF-parameterized ``dynamics_parity`` unit-test module."""
-    return f"""//! Pinocchio ground-truth parity for the symbolic {arm} dynamics.
-//!
-//! Compares `generated_dynamics::{{gravity, mass_matrix, coriolis,
-//! inverse_dynamics}}` against the independent Pinocchio reference in
-//! [`dynamics_test_data`] (produced by `codegen/generate_dynamics_test_data.py`).
-//!
-//! Before treating a mismatch as a dynamics bug, confirm:
-//! * joint order matches [`dynamics_test_data::JOINT_NAMES`]
-//! * gravity vector matches [`dynamics_test_data::GRAVITY`]
-
-#![cfg(test)]
-
-#[path = "dynamics_test_data.rs"]
-mod dynamics_test_data;
-
-use super::generated_dynamics::{{coriolis, gravity, inverse_dynamics, mass_matrix}};
-
-/// Absolute torque / inertia tolerance. The generated code and Pinocchio
-/// agree to about 1e-13 when both come from the same URDF, and a URDF edit as
-/// small as rounding `pi/2` to eight digits shows up at 1e-8 or more. A
-/// failure here most often means `generated_dynamics.rs` or the dataset was
-/// not regenerated after the URDF changed.
-const ATOL: f64 = 1e-9;
-
-fn max_abs_diff_vec(a: &[f64; {dof}], b: &[f64; {dof}]) -> f64 {{
-    let mut m = 0.0f64;
-    for i in 0..{dof} {{
-        let d = libm::fabs(a[i] - b[i]);
-        assert!(d.is_finite(), "non-finite dynamics comparison");
-        if d > m {{
-            m = d;
-        }}
-    }}
-    m
-}}
-
-fn max_abs_diff_mat(a: &[[f64; {dof}]; {dof}], b: &[[f64; {dof}]; {dof}]) -> f64 {{
-    let mut m = 0.0f64;
-    for i in 0..{dof} {{
-        for j in 0..{dof} {{
-            let d = libm::fabs(a[i][j] - b[i][j]);
-            assert!(d.is_finite(), "non-finite dynamics comparison");
-            if d > m {{
-                m = d;
-            }}
-        }}
-    }}
-    m
-}}
-
-#[test]
-fn conventions_match_pinocchio_dataset() {{
-    assert_eq!(dynamics_test_data::DOF, {dof});
-    assert!(
-        dynamics_test_data::GRAVITY.iter().all(|g| g.is_finite()),
-        "non-finite gravity in Pinocchio dataset"
-    );
-    assert_eq!(dynamics_test_data::JOINT_NAMES.len(), {dof});
-    assert!(dynamics_test_data::N_CASES > 0);
-    assert_eq!(
-        dynamics_test_data::RAW.len(),
-        dynamics_test_data::N_CASES * dynamics_test_data::FLOATS_PER_CASE * 8
-    );
-}}
-
-#[test]
-fn matches_pinocchio_gravity_mass_coriolis_and_inverse_dynamics() {{
-    let g_world = dynamics_test_data::GRAVITY;
-    let mut worst = [0.0f64; 4]; // g, M, C, tau
-    let mut worst_idx = [0usize; 4];
-
-    for idx in 0..dynamics_test_data::N_CASES {{
-        let c = dynamics_test_data::case(idx);
-
-        let g_got = gravity(&c.q, &g_world);
-        let m_got = mass_matrix(&c.q);
-        let c_got = coriolis(&c.q, &c.qd);
-        let tau_got = inverse_dynamics(&c.q, &c.qd, &c.qdd, &g_world);
-
-        let dg = max_abs_diff_vec(&g_got, &c.gravity_torque);
-        let dm = max_abs_diff_mat(&m_got, &c.mass_matrix);
-        let dc = max_abs_diff_vec(&c_got, &c.coriolis_torque);
-        let dtau = max_abs_diff_vec(&tau_got, &c.inverse_dynamics_torque);
-
-        for (slot, d) in [(0, dg), (1, dm), (2, dc), (3, dtau)] {{
-            if d > worst[slot] {{
-                worst[slot] = d;
-                worst_idx[slot] = idx;
-            }}
-        }}
-
-        assert!(
-            dg < ATOL,
-            "case {{idx}}: gravity mismatch max|Δ|={{dg:e}}\\n got={{g_got:?}}\\n ref={{:?}}",
-            c.gravity_torque
-        );
-        assert!(
-            dm < ATOL,
-            "case {{idx}}: mass_matrix mismatch max|Δ|={{dm:e}}"
-        );
-        assert!(
-            dc < ATOL,
-            "case {{idx}}: coriolis mismatch max|Δ|={{dc:e}}\\n got={{c_got:?}}\\n ref={{:?}}",
-            c.coriolis_torque
-        );
-        assert!(
-            dtau < ATOL,
-            "case {{idx}}: inverse_dynamics mismatch max|Δ|={{dtau:e}}\\n got={{tau_got:?}}\\n ref={{:?}}",
-            c.inverse_dynamics_torque
-        );
-    }}
-
-    assert!(
-        worst.iter().all(|&d| d < ATOL),
-        "worst Δ: g={{:e}} (case {{}}), M={{:e}} (case {{}}), C={{:e}} (case {{}}), τ={{:e}} (case {{}})",
-        worst[0],
-        worst_idx[0],
-        worst[1],
-        worst_idx[1],
-        worst[2],
-        worst_idx[2],
-        worst[3],
-        worst_idx[3],
-    );
-}}
-
-#[test]
-fn inverse_dynamics_equals_m_qdd_plus_c_plus_g() {{
-    let g_world = dynamics_test_data::GRAVITY;
-    let n_check = dynamics_test_data::N_CASES.min(64);
-    for idx in 0..n_check {{
-        let c = dynamics_test_data::case(idx);
-        let m = mass_matrix(&c.q);
-        let cor = coriolis(&c.q, &c.qd);
-        let g = gravity(&c.q, &g_world);
-        let tau = inverse_dynamics(&c.q, &c.qd, &c.qdd, &g_world);
-
-        let mut composed = [0.0f64; {dof}];
-        for i in 0..{dof} {{
-            let mut mqdd = 0.0;
-            for j in 0..{dof} {{
-                mqdd += m[i][j] * c.qdd[j];
-            }}
-            composed[i] = mqdd + cor[i] + g[i];
-        }}
-        let d = max_abs_diff_vec(&tau, &composed);
-        assert!(
-            d < ATOL,
-            "case {{idx}}: τ ≠ M qdd + C qd + g (max|Δ|={{d:e}})"
-        );
-    }}
-}}
-"""
+    The dataset bakes in the gravity it was generated with, so a non-default
+    ``--gravity`` must be passed to the parity test in the arm's ``mod.rs``.
+    """
+    if tuple(float(v) for v in gravity) == _DEFAULT_GRAVITY:
+        return "&crate::datasets::DEFAULT_GRAVITY"
+    return "&[" + ", ".join(_format_f64(v) for v in gravity) + "]"
 
 
 def write_ground_truth(
@@ -710,10 +436,13 @@ def write_ground_truth(
     gravity: Tuple[float, float, float] = _DEFAULT_GRAVITY,
     base_link: Optional[str] = None,
     ee_link: Optional[str] = None,
-) -> Tuple[Path, Path, Path]:
-    """Generate Pinocchio golden data + parity tests into *output_dir*.
+) -> Path:
+    """Generate the Pinocchio golden dataset ``dynamics_test_data.bin`` into *output_dir*.
 
-    :returns: ``(bin_path, loader_rs, parity_rs)``.
+    The arm's ``mod.rs`` runs it through the shared
+    ``dexhal/conformance/datasets.rs`` (``crate::datasets::check_dynamics``).
+
+    :returns: path of the written ``dynamics_test_data.bin``.
     """
     try:
         import pinocchio  # noqa: F401
@@ -736,26 +465,16 @@ def write_ground_truth(
         output_dir=output_dir,
     )
     output_dir.mkdir(parents=True, exist_ok=True)
-    bin_name = "dynamics_test_data.bin"
-    bin_path = output_dir / bin_name
-    loader_rs = output_dir / "dynamics_test_data.rs"
-    parity_rs = output_dir / "dynamics_parity.rs"
-
+    bin_path = output_dir / "dynamics_test_data.bin"
     blob = _pack_cases(dof, cases)
     bin_path.write_bytes(blob)
-    loader_rs.write_text(
-        emit_rust_loader(
-            arm_name, dof, len(cases), gravity, joint_names, bin_name
-        ),
-        encoding="utf-8",
-    )
-    parity_rs.write_text(emit_dynamics_parity_rs(arm_name, dof), encoding="utf-8")
     print(
-        f"[generate_dynamics_test_data] wrote {bin_path} ({len(blob)} bytes), "
-        f"{loader_rs}, and {parity_rs}",
+        f"[generate_dynamics_test_data] wrote {bin_path} ({len(blob)} bytes, "
+        f"{len(cases)} cases, joints {', '.join(joint_names)}); parity test gravity "
+        f"argument: {rust_gravity_arg(gravity)}",
         file=sys.stderr,
     )
-    return bin_path, loader_rs, parity_rs
+    return bin_path
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -773,7 +492,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--output-dir",
         type=Path,
         required=True,
-        help="Driver directory that receives dynamics_test_data.rs + .bin.",
+        help="Driver directory that receives dynamics_test_data.bin.",
     )
     parser.add_argument("--arm", default=None, help="Arm name for docs (default: URDF stem).")
     parser.add_argument(

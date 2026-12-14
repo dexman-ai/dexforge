@@ -31,8 +31,8 @@ this sample (the equilibrated leading matrix stays well below ``1e10``); the
 Rust driver's deterministic spatial bypass (see ``ik_solver``) covers that class
 regardless and is exercised directly by a dedicated unit test.
 
-The retained ``(pose, solutions, singular)`` triples are written as a Rust
-source module (``src/drivers/piper/test_data.rs``) consumed by the
+The retained ``(pose, solutions, singular)`` triples are written to
+``src/drivers/piper/test_data.bin``, consumed by the
 ``#[cfg(test)]`` block in ``ik_solver.rs``.
 
 Run from the repository root:
@@ -133,18 +133,16 @@ def main() -> None:
             )
             singular += 1
 
-    bin_path, rs_path = write_ik_test_data(
+    bin_path = write_ik_test_data(
         driver_dir=_DRIVER_DIR,
-        arm="piper",
         dof=6,
         cases=cases,
-        has_singular_tuple=True,
         allow_refinement=False,
         refinement_max_iters=15,
     )
     print(
         f"kept {len(cases)}/{len(candidates)} multi-solution poses "
-        f"(of {N_POSES} sampled) to {bin_path} and {rs_path}; "
+        f"(of {N_POSES} sampled) to {bin_path}; "
         f"{len(cases) - singular} strict, {singular} singular"
     )
 

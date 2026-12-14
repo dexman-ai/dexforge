@@ -53,7 +53,7 @@ Ask for any missing input rather than inventing hardware facts. Never edit
   `kinematics`, `postprocess`, `tolerances`, LM refinement). Never reimplement
   subproblem solvers, root finders, refinement, joint wrapping or seed sorting.
 - No finite-difference Jacobians anywhere in `ik_solver.rs` (refinement, DLS,
-  or helpers). Use the arm's `generated_kinematics::jacobian` with
+  or helpers). Use the arm's `generated_dynamics::jacobian` with
   `kinematics::residual_columns` and `lm_refine_masked_analytic` /
   `dls_ik`. See `translate_ssik_artifact.md` section 2.
 - Do not hand-edit generated files: `arm.rs`, `generated_*.rs`, `test_data.*`,
@@ -124,7 +124,7 @@ and `nominal_chain()`. Existing files are kept unless `--force`; use
 
    Respect joint limits when asked, order nearest-first when `q_seed` is given,
    guard every `acos`/`asin`/`sqrt` domain edge, and include the reference arm's
-   IK tests against `test_data.rs` (`#[cfg(test)] #[path = "test_data.rs"] mod test_data;`).
+   IK tests against `test_data.bin` (`include_bytes!` + `crate::datasets::ik_cases`).
    `solve` is `ik_all`: it returns every solution, never early-exits and never
    locks to the seed (joint-lock arms run the full sweep; the seed only orders
    the result). Reuse the shared post-process (`closed_form::finish6` for 6-DOF
@@ -175,8 +175,8 @@ python codegen/generate_dynamics_test_data.py --urdf $D/<arm>.urdf --base <base>
 cargo test --manifest-path repos/dexforge-<oem>/Cargo.toml
 ```
 
-`generate_dynamics.py` writes `generated_dynamics.rs` and the
-`generated_kinematics.rs` re-export. Without `<inertial>` data the scaffold sets
+`generate_dynamics.py` writes `generated_dynamics.rs` (FK, Jacobian and,
+with a URDF, the dynamics). Without `<inertial>` data the scaffold sets
 `HAS_DYNAMICS = false`: still run `generate_dynamics.py` (FK/Jacobian), skip the
 Pinocchio step.
 
@@ -197,7 +197,7 @@ The URDF feeds `arm.rs`, `generated_dynamics.rs` and the Pinocchio dataset.
 After any URDF edit, including a change to the number of digits in an `rpy`
 or `xyz` value, rerun `scaffold.py --only arm.rs` and every Step 4 generator
 together; if the edit touches joint origins or axes, rebuild the ssik artifact
-first (Step 1). `dynamics_parity.rs` compares against Pinocchio at `1e-9`;
+first (Step 1). The `dynamics_parity` test in the arm's `mod.rs` compares against Pinocchio at `1e-9`;
 outputs from the same URDF agree to about `1e-13`. A parity error between
 `1e-9` and `1e-6` means the generated dynamics and the dataset came from
 different URDF revisions (rounding `pi/2` to eight digits is enough), so

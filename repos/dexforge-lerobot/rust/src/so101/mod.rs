@@ -1,6 +1,6 @@
 //! Five-joint SO-ARM101 (the physical arm; gripper jaw excluded), a standalone five-joint model.
 //!
-//! `generated_dynamics.rs` and `generated_kinematics.rs` are generated from `so101.urdf` by
+//! `generated_dynamics.rs` is generated from `so101.urdf` by
 //! `codegen/generate_dynamics.py` (the chain comes from `codegen/make_chain.py`); `model.rs`
 //! (numeric IK on top of them), `arm.rs` and `driver.rs` are hand-written. The test data is
 //! generated too and is independent of the code under test: `dynamics_test_data.*` is Pinocchio on
@@ -10,7 +10,6 @@
 pub mod arm;
 pub mod driver;
 pub mod generated_dynamics;
-pub mod generated_kinematics;
 pub mod model;
 
 /// The entry points every arm module exposes (`fk`, `solve`, `TolerancePolicy`), so generic
@@ -48,4 +47,12 @@ pub use arm::{So101, DOF, MAX_SOLUTIONS};
 pub use driver::{So101Driver, MANIFEST};
 
 #[cfg(test)]
-mod dynamics_parity;
+mod dynamics_parity {
+    #[test]
+    fn matches_pinocchio_gravity_mass_coriolis_and_inverse_dynamics() {
+        crate::datasets::check_dynamics::<super::So101, { super::DOF }, { super::MAX_SOLUTIONS }>(
+            include_bytes!("dynamics_test_data.bin"),
+            &crate::datasets::DEFAULT_GRAVITY,
+        );
+    }
+}

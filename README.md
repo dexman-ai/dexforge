@@ -60,7 +60,7 @@ IK cells are **mean (max) µs / coverage %**, where coverage is the share of tar
                                       ▼
 ┌────────────────────────────────────────────────────────────────────────────┐
 │ 2. repos/dexforge-<oem>/ ,  Standalone #![no_std] OEM Driver Crates         │
-│    ik_solver.rs · generated_kinematics.rs · generated_dynamics.rs          │
+│    ik_solver.rs · generated_dynamics.rs                                    │
 └─────────────────────────────────────┬──────────────────────────────────────┘
                                       ▼
 ┌────────────────────────────────────────────────────────────────────────────┐

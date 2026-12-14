@@ -21,7 +21,7 @@
 //!     }
 //!
 //!     fn flange_jacobian(_q: &[f64; 7]) -> [[f64; 7]; 6] {
-//!         [[0.0; 7]; 6] // driver: generated_kinematics::jacobian(q)
+//!         [[0.0; 7]; 6] // driver: generated_dynamics::jacobian(q)
 //!     }
 //!
 //!     fn flange_all(

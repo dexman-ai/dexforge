@@ -9,7 +9,6 @@ pub mod arm;
 pub mod calibration;
 pub mod driver;
 pub mod generated_dynamics;
-pub mod generated_kinematics;
 pub mod ik_solver;
 
 pub use arm::{Ur5, DOF, MAX_SOLUTIONS};
@@ -18,4 +17,12 @@ pub use driver::{Ur5Driver, Ur5RobotiqDriver};
 pub use driver::{Ur5RobotiqVariant, Ur5Variant, MANIFEST};
 
 #[cfg(test)]
-mod dynamics_parity;
+mod dynamics_parity {
+    #[test]
+    fn matches_pinocchio_gravity_mass_coriolis_and_inverse_dynamics() {
+        crate::datasets::check_dynamics::<super::Ur5, { super::DOF }, { super::MAX_SOLUTIONS }>(
+            include_bytes!("dynamics_test_data.bin"),
+            &crate::datasets::DEFAULT_GRAVITY,
+        );
+    }
+}

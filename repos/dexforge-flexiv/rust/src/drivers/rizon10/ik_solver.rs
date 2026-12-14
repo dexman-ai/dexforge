@@ -31,8 +31,7 @@ use super::pq;
 extern crate std;
 
 #[cfg(test)]
-#[path = "test_data.rs"]
-mod test_data;
+static TEST_DATA: &[u8] = include_bytes!("test_data.bin");
 
 /// Solver identifier — mirrors `SOLVER_NAME` in the Python artifact.
 pub const SOLVER_NAME: &str = "jointlock.seven_r";
@@ -118,11 +117,11 @@ pub fn solve(
 /// Forward kinematics — mirrors `rizon10_ik.fk`.
 ///
 /// Delegates to the SymPy-generated, branch-free symbolic FK in
-/// [`generated_kinematics::fk`] (regenerate with `codegen/generate_dynamics.py`).
+/// [`generated_dynamics::fk`] (regenerate with `codegen/generate_dynamics.py`).
 /// The shared [`rizon_common`] solver keeps using its `Model`-based FK so the
 /// algebraic root refinement uses the same POE chain as the Python reference.
 pub fn fk(q: &[f64; 7]) -> SMatrix<f64, 4, 4> {
-    let acc = super::generated_kinematics::fk(q);
+    let acc = super::generated_dynamics::fk(q);
     SMatrix::<f64, 4, 4>::from_fn(|i, j| acc[i][j])
 }
 
@@ -195,8 +194,8 @@ mod tests {
         //    occasionally missing others), so completeness is not asserted
         //    there; only the global FK-closure soundness above applies. This
         //    mirrors the xArm7 / Franka near-singular policy.
-        assert!(!test_data::ssik_version().is_empty());
-        let cases = test_data::cases();
+        assert!(!crate::datasets::ssik_version(TEST_DATA).is_empty());
+        let cases = crate::datasets::ik_cases::<7>(TEST_DATA);
         let mut total_expected = 0usize;
         let mut strict_cases = 0usize;
         let mut singular_cases = 0usize;
@@ -266,7 +265,7 @@ mod tests {
 
     #[test]
     fn respect_limits_subset() {
-        for (tf_arr, _expected, _singular) in test_data::cases().iter().take(64) {
+        for (tf_arr, _expected, _singular) in crate::datasets::ik_cases::<7>(TEST_DATA).iter().take(64) {
             let tf = tf_from_row_major(tf_arr);
             let raw = Rizon10::flange_all(&tf, None, false, false, TolerancePolicy::DEFAULT, 15);
             let lim = Rizon10::flange_all(&tf, None, true, false, TolerancePolicy::DEFAULT, 15);
@@ -291,7 +290,7 @@ mod tests {
 
     #[test]
     fn flange_one_closes_nearest_flange_all_solution() {
-        let (tf_arr, _, _) = &test_data::cases()[0];
+        let (tf_arr, _, _) = &crate::datasets::ik_cases::<7>(TEST_DATA)[0];
         let tf = tf_from_row_major(tf_arr);
         let all = Rizon10::flange_all(&tf, None, true, false, TolerancePolicy::DEFAULT, 15);
         let seed = all.iter().flatten().next().copied().expect("reference pose has solutions");

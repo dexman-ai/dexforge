@@ -9,7 +9,7 @@ When upgrading `ssik`:
 2. **Inspect** changes in `ssik` since the previously locked version.
 3. **Analyze and update** the shared math kernels in `dexhal/src/math/` if solver algorithms or tolerances changed.
 4. **Diff** each arm's generated `<arm>_ik.py` artifact and retranslate `ik_solver.rs` (or refresh `arm.rs` / dynamics) if the artifact changed.
-5. **Regenerate** baked solver constants (`consts.rs` / `pq.rs`) and `ssik` IK reference datasets (`test_data.bin`, `test_data.rs`) for every arm.
+5. **Regenerate** baked solver constants (`consts.rs` / `pq.rs`) and `ssik` IK reference datasets (`test_data.bin`) for every arm.
 6. **Verify** with `ik_test_data.py --check`, `cargo test` across `dexhal` and all OEM crates, and `pytest codegen/tests -v`.
 
 ---
@@ -119,7 +119,7 @@ python repos/dexforge-agilex/rust/src/drivers/piper/codegen/generate_code.py
 python repos/dexforge-flexiv/rust/src/drivers/rizon_codegen/generate_code.py        # all Rizon arms
 ```
 
-### 5.2 Regenerate `ssik` IK reference datasets (`test_data.bin` & `test_data.rs`)
+### 5.2 Regenerate `ssik` IK reference datasets (`test_data.bin`)
 Every arm's `test_data.bin` records the `ssik` version header and is checked against `pyproject.toml`:
 ```bash
 python repos/dexforge-ur/rust/src/drivers/ur5/codegen/generate_test_data.py
@@ -177,7 +177,7 @@ pytest codegen/tests -v
 - [ ] Updated `dexhal/src/math/` kernels if needed (`cargo test --manifest-path dexhal/Cargo.toml` passes)
 - [ ] Diffed `<arm>_ik.py` for each arm and updated `ik_solver.rs` / `arm.rs` / `generated_dynamics.rs` if needed
 - [ ] Regenerated `consts.rs` / `pq.rs` where applicable (`generate_code.py`)
-- [ ] Regenerated `test_data.bin` and `test_data.rs` for all arms (`generate_test_data.py`)
+- [ ] Regenerated `test_data.bin` for all arms (`generate_test_data.py`)
 - [ ] `python codegen/ik_test_data.py --check` passes
 - [ ] `cargo test` passes for `dexhal` and all `repos/dexforge-*` crates
 - [ ] `pytest codegen/tests -v` passes

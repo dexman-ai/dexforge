@@ -721,7 +721,7 @@ Deviations from the WIs:
 
 **WI-21: Refresh the URDF and regenerate** (C11, phase 1).
 - **Import from UR:** take `default_kinematics.yaml`, `physical_parameters.yaml`, `joint_limits.yaml` and `ur.urdf.xacro` from UR's official ROS2 description repo, and generate a URDF per model with xacro.
-- **Regenerate per model** with `C:\code\dexforge\codegen\scaffold.py` and `ssik build <urdf>`: `generated_kinematics.rs`, `generated_dynamics.rs`, `ik_solver.rs`, and the test data.
+- **Regenerate per model** with `C:\code\dexforge\codegen\scaffold.py` and `ssik build <urdf>`: `generated_dynamics.rs`, `ik_solver.rs`, and the test data.
 - **Generate `NOMINAL_DH`** from `default_kinematics.yaml`, and keep the DH-vs-FK test as the guard.
 - **Re-run** the DH-vs-FK, dynamics parity, IK and performance tests.
 - **Models:** UR5e first, then UR3e, UR10e, UR16e, UR20 and UR30 as needed. Decide whether CB3 UR5 is kept or dropped.

@@ -462,13 +462,17 @@ def test_pinocchio_chain_xml_strips_world_transform_and_gripper_joints(tmp_path)
     assert link_names == ["base", "l1", "l2"]
 
 
-def test_emit_dynamics_parity_rs_checks_finiteness_and_custom_gravity():
+def test_dataset_layout_and_gravity_arg_match_shared_rust_reader():
     import generate_dynamics_test_data as GD
+    import numpy as np
 
-    rs = GD.emit_dynamics_parity_rs("demo", 6)
-    assert 'assert!(d.is_finite(), "non-finite dynamics comparison");' in rs
-    assert 'dynamics_test_data::GRAVITY.iter().all(|g| g.is_finite())' in rs
-    assert "[0.0, 0.0, -9.81]" not in rs
+    dof = 3
+    case = (np.arange(dof), np.zeros(dof), np.zeros(dof), np.ones(dof), np.eye(dof), np.zeros(dof), np.ones(dof))
+    blob = GD._pack_cases(dof, [case, case])
+    # dexhal/conformance/datasets.rs: (6N + N²) little-endian f64 per case.
+    assert len(blob) == 2 * (6 * dof + dof * dof) * 8
+    assert GD.rust_gravity_arg((0.0, 0.0, -9.81)) == "&crate::datasets::DEFAULT_GRAVITY"
+    assert GD.rust_gravity_arg((0, 0, -9.8)) == "&[0.0, 0.0, -9.8]"
 
 
 def test_non_unit_urdf_axis_is_normalized_and_zero_axis_rejected(tmp_path):

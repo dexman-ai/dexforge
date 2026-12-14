@@ -15,9 +15,8 @@ fixes their shape and supplies what is identical for every arm.
 | In the driver crate | In dexhal |
 | :-- | :-- |
 | `ik_solver.rs`: `fk`, `solve` — the arm's own IK, including FK verification, refinement, de-duplication, joint limits and seed ordering | The trait the driver implements: `ArmModel` |
-| `generated_kinematics.rs`: `jacobian` | TCP re-referencing, tool-frame quantities, pseudo-inverse |
-| `generated_dynamics.rs`: `gravity`, `mass_matrix`, `coriolis`, `inverse_dynamics` of the arm's own links | Payload contribution to each of them |
-| `arm.rs`: `impl ArmModel for <Arm>` delegating to the three files above | `Arm`: the model plus runtime TCP, payload, gravity and calibration |
+| `generated_dynamics.rs`: `jacobian`, `gravity`, `mass_matrix`, `coriolis`, `inverse_dynamics` of the arm's own links | TCP re-referencing, tool-frame quantities, pseudo-inverse; payload contribution to each of the dynamics terms |
+| `arm.rs`: `impl ArmModel for <Arm>` delegating to the two files above | `Arm`: the model plus runtime TCP, payload, gravity and calibration |
 | `manifest.yaml`, `connect`, `disconnect`, `read_states`, `write_command` | `ArmManifest`, the buffer layouts, `ArmDriver` |
 | Tests against the real solver | Tests of the contract and the shared math, on a stand-in arm |
 
@@ -51,7 +50,7 @@ impl ArmModel<6, 16> for Ur5 {
     const HAS_DYNAMICS: bool = true;
 
     fn flange_fk(q: &[f64; 6]) -> Pose { ik_solver::fk(q) }
-    fn flange_jacobian(q: &[f64; 6]) -> [[f64; 6]; 6] { generated_kinematics::jacobian(q) }
+    fn flange_jacobian(q: &[f64; 6]) -> [[f64; 6]; 6] { generated_dynamics::jacobian(q) }
     fn flange_solve(/* target, max_solutions, q_seed, respect_limits, … */) -> [Option<[f64; 6]>; 16] {
         ik_solver::solve(/* … */)
     }

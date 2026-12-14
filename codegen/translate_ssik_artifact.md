@@ -38,7 +38,7 @@ wrapping), `kinematics` (LM refinement, pose differences), `postprocess`
 - **No finite-difference Jacobians (CRITICAL).** Never write a finite-difference
   (FD) Jacobian in `ik_solver.rs`, including in refinement, `jac` helpers or
   tests of the solver. Refinement must use the arm's generated analytic
-  Jacobian: `generated_kinematics::jacobian` (flange `[Jv; Jw]`) converted with
+  Jacobian: `generated_dynamics::jacobian` (flange `[Jv; Jw]`) converted with
   `kinematics::residual_columns` and passed to `kinematics::lm_refine_masked_analytic`
   (or `dls_ik`). Only the test that validates the analytic Jacobian may use
   central differences, and only as the reference.
@@ -88,7 +88,7 @@ wrapping), `kinematics` (LM refinement, pose differences), `postprocess`
    ) -> [Option<[f64; DOF]>; MAX_SOLUTIONS]
    ```
 
-   FK and the Jacobian come from `generated_kinematics`; do not add another
+   FK and the Jacobian come from `generated_dynamics`; do not add another
    public FK (an internal chain FK used on the refinement hot path is fine).
 
    `flange_one` (`ik_one`) is generated too, by DOF, and calls the shared
@@ -253,8 +253,10 @@ wrapping), `kinematics` (LM refinement, pose differences), `postprocess`
 Add a `#[cfg(test)]` module at the bottom of `ik_solver.rs`, mirroring the
 reference arm:
 
-1. `#[cfg(test)] #[path = "test_data.rs"] mod test_data;` loads the dataset
-   written by `codegen/generate_test_data.py`.
+1. `#[cfg(test)] static TEST_DATA: &[u8] = include_bytes!("test_data.bin");`
+   embeds the dataset written by `codegen/generate_test_data.py`;
+   `crate::datasets::ik_cases::<DOF>(TEST_DATA)` decodes it as
+   `(pose, solutions, singular)` (shared reader in `dexhal/conformance/datasets.rs`).
 2. For every case, call `solve()` and assert each reference solution is matched
    (joint distance `< 1e-5`, wrapped) and that every returned solution closes FK
    (`< 1e-5`). Singular cases use FK closure `< 1e-5` and joint dedup `< 1e-3`.

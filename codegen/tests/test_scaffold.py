@@ -124,7 +124,7 @@ def test_scaffold_arm_rs_implements_arm_model(ur5_scaffold):
     for hook in ("flange_fk", "flange_jacobian", "flange_all", "flange_one", "flange_gravity",
                  "flange_mass_matrix", "flange_coriolis", "flange_inverse_dynamics"):
         assert f"fn {hook}(" in arm
-    assert "use super::{generated_dynamics, generated_kinematics, ik_solver};" in arm
+    assert "use super::{generated_dynamics, ik_solver};" in arm
     assert "single::six_dof_one::<Self, MAX_SOLUTIONS>(" in arm
     assert "seven_dof_one" not in arm
     assert len(re.findall(r"^        Some\(\(", arm, re.M)) == 6
@@ -137,7 +137,11 @@ def test_scaffold_registers_the_arm(ur5_scaffold):
         encoding="utf-8"
     )
     mod_rs = (lay.driver_dir / "mod.rs").read_text(encoding="utf-8")
-    assert "mod dynamics_parity;" in mod_rs
+    assert "mod dynamics_parity {" in mod_rs
+    assert "crate::datasets::check_dynamics::<super::Ur5, { super::DOF }, { super::MAX_SOLUTIONS }>(" in mod_rs
+    lib = (lay.crate_dir / "src" / "lib.rs").read_text(encoding="utf-8")
+    target = re.search(r'#\[path = "([^"]+)"\]\npub\(crate\) mod datasets;', lib).group(1)
+    assert (lay.crate_dir / "src" / target).resolve() == (_REPO / "dexhal" / "conformance" / "datasets.rs").resolve()
     driver = (lay.driver_dir / "driver.rs").read_text(encoding="utf-8")
     assert 'include_str!("../../../manifest.yaml")' in driver
 

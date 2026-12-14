@@ -33,13 +33,11 @@ for c in cases:
     ncounts[len(c.solutions)] = ncounts.get(len(c.solutions), 0) + 1
 print("solution-count distribution:", ncounts)
 
-bin_path, rs_path = write_ik_test_data(
+bin_path = write_ik_test_data(
     driver_dir=_DRIVER_DIR,
-    arm="z1",
     dof=6,
     cases=cases,
-    has_singular_tuple=False,
     allow_refinement=False,
     refinement_max_iters=15,
 )
-print("wrote", bin_path, "bytes", bin_path.stat().st_size, "and", rs_path)
+print("wrote", bin_path, "bytes", bin_path.stat().st_size)

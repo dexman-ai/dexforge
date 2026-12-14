@@ -26,8 +26,8 @@ and xArm7 regression sets:
      completeness is asserted only for ``singular == false``). See
      ``ik_solver``'s test module.
 
-The retained ``(pose, solutions, singular)`` triples are written as a Rust
-source module (``src/drivers/<arm>/test_data.rs``).
+The retained ``(pose, solutions, singular)`` triples are written to
+``src/drivers/<arm>/test_data.bin``.
 
 Run from ``repos/dexforge-flexiv/rust/src/drivers``; this one shared copy
 serves every Rizon arm:
@@ -149,18 +149,16 @@ def _generate(arm: str) -> None:
             )
         )
 
-    bin_path, rs_path = write_ik_test_data(
+    bin_path = write_ik_test_data(
         driver_dir=driver_dir,
-        arm=arm,
         dof=7,
         cases=cases,
-        has_singular_tuple=True,
         allow_refinement=False,
         refinement_max_iters=15,
     )
     print(
         f"[{arm}] kept {len(cases)} multi-solution poses "
-        f"(of {N_POSES} sampled) to {bin_path} and {rs_path}; "
+        f"(of {N_POSES} sampled) to {bin_path}; "
         f"{len(cases) - singular} strict, {singular} singular"
     )
 
