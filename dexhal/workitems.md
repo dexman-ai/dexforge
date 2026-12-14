@@ -107,10 +107,10 @@ straight to `target_q`.
 19. Done: **Large cancelling DH offsets.** A chain whose `d` terms
     are hundreds of metres and cancel across parallel axes reproduces the
     nominal kinematics to 5e-12; no precision fix was needed.
-    Done: **[driver] UR calibration file handling.** `ur5::calibration` parses
-    the `[mounting]` deltas of `calibration.conf` into a calibrated chain /
-    `CalibrationData`; tested with synthetic files, including large cancelling
-    deltas on nearly parallel axes (no real robot's file was available).
+    Done, then superseded: **[driver] UR calibration file handling.** A
+    `calibration.conf` parser (`ur5::calibration`) was removed unused; the UR
+    plugin installs the controller's calibrated DH table from a saved model
+    file (`model=<path>`, `dexhal_plugin::model_file`).
 
 ## P1 — evidence for the perf promise
 

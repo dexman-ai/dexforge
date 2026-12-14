@@ -546,15 +546,6 @@ impl<V: UrVariant<MAX>, const MAX: usize> UrDriver<V, MAX> {
         Ok(driver)
     }
 
-    /// The parsed `ur:` section (with option overrides applied).
-    pub fn vendor_config(&self) -> &UrConfig {
-        &self.vendor
-    }
-
-    pub fn is_connected(&self) -> bool {
-        self.link.is_some()
-    }
-
     fn has_gripper(&self) -> bool {
         self.vendor.gripper != GripperModel::None
     }
@@ -2023,12 +2014,22 @@ mod tests {
         use crate::drivers::ur5::arm::{Ur5, MAX_SOLUTIONS};
         use crate::drivers::ur5::driver::{Ur5Driver, Ur5Variant};
         use dexhal::math::ArmMath;
+        use dexhal::math::IkKind;
+        // UR5e nominal DH plus sub-millimetre calibration deltas.
+        let h = core::f64::consts::FRAC_PI_2;
+        let a = [0.0, -0.4246, -0.3925, 0.0, 0.0, 0.0];
+        let alpha = [h + 1e-4, 0.0, -2e-4, h + 1e-4, -h, 0.0];
+        let d_m = [0.1627, 0.0, 0.0, 0.1332, 0.1, 0.0997];
+        let theta = [1e-4, -2e-4, 3e-4, -1e-4, 2e-4, 0.0];
         let path = std::env::temp_dir().join(std::format!("ur_model_{}.toml", std::process::id()));
         std::fs::write(
             &path,
-            "[identity]\nserial = \"20195599999\"\n\
-             [tcp]\npose = [0.01, 0.0, 0.12, 0.0, 0.0, 0.3826834, 0.9238795]\n\
-             [payload]\nmass = 0.8\ncom = [0.0, 0.0, 0.04]\n",
+            std::format!(
+                "[identity]\nserial = \"20195599999\"\n\
+                 [kinematics]\na = {a:?}\nalpha = {alpha:?}\nd = {d_m:?}\ntheta = {theta:?}\n\
+                 [tcp]\npose = [0.01, 0.0, 0.12, 0.0, 0.0, 0.3826834, 0.9238795]\n\
+                 [payload]\nmass = 0.8\ncom = [0.0, 0.0, 0.04]\n"
+            ),
         )
         .unwrap();
         let config = std::format!("host=10.0.0.2; model={}", path.display());
@@ -2042,6 +2043,25 @@ mod tests {
         assert_ne!(driver_pose, nominal.forward_kinematics(&q).unwrap());
         assert_eq!(d.expected_serial.as_deref(), Some("20195599999"));
         assert_eq!(d.startup & (startup::TCP | startup::PAYLOAD), startup::TCP | startup::PAYLOAD);
+
+        // The file's DH table is the driver's flange, with no frame adapter.
+        assert!(d.arm.calibration().is_some());
+        let rows: [DhRow; DOF] = core::array::from_fn(|i| DhRow::new(a[i], alpha[i], d_m[i], theta[i]));
+        let reference = KinematicChain::<DOF>::from_dh(DhConvention::Standard, &rows).unwrap();
+        for q6 in CALIBRATION_PROBES {
+            let (dp, da) = pose_gap(&d.arm.flange_fk(&q6), &reference.fk(&q6));
+            assert!(dp < 1e-9 && da < 1e-9, "{dp} {da}");
+            // A sub-millimetre calibration moves the flange, but not by much.
+            let shift = pose_gap(&reference.fk(&q6), &<Ur5 as dexhal::math::ArmModel<DOF, MAX_SOLUTIONS>>::flange_fk(&q6)).0;
+            assert!(shift > 1e-6 && shift < 5e-3, "shift {shift}");
+            // IK on the calibrated model closes on the calibrated target.
+            let mut q = [0.0; dexhal::math::MAX_DOF];
+            q[..DOF].copy_from_slice(&q6);
+            let target = d.arm.forward_kinematics(&q).unwrap();
+            let sol = ArmMath::ik_one(&d.arm, &target, &q, IkKind::Fast).unwrap();
+            let back = d.arm.forward_kinematics(&sol).unwrap();
+            assert!(back[..3].iter().zip(&target[..3]).all(|(x, y)| (x - y).abs() < 1e-6));
+        }
 
         std::fs::write(&path, "[identity]\nserial = \"two words\"\n").unwrap();
         assert!(Ur5Driver::new(options.clone(), dexhal_plugin::perf_counter).is_err());

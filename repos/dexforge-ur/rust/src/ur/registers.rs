@@ -152,11 +152,6 @@ pub mod block {
             _ => None,
         }
     }
-
-    /// Whether the script accepts block `id` only at standstill.
-    pub const fn needs_standstill(id: i32) -> bool {
-        matches!(id, PAYLOAD_TCP_GRAVITY | FORCE_DETECTION)
-    }
 }
 
 /// Config results (output int 33).

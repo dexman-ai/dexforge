@@ -2,8 +2,8 @@
 """Visualize DexForge FK/IK for an arm in MuJoCo (no meshes, capsule geometry).
 
 The arm is built directly from the driver's URDF kinematic chain, drawn in the
-*solver's* base frame, and driven through the compiled ``dexforge_<oem>``
-Python bindings.
+*solver's* base frame, and driven through the compiled ``dexforge_ur``
+Python bindings (``tools/sim_bindings``), so only the UR arms are available.
 
 Interactive (macOS needs ``mjpython``)::
 
@@ -52,16 +52,10 @@ _AXIS_LEN = 0.08
 _FK_TOL = 1e-4
 _MESH_ROOT = _REPO_ROOT / "tools" / "meshes"
 
-# arm -> (OEM repo directory, Python package)
+# arm -> (OEM repo directory, Python package); only the UR bindings are built (tools/sim_bindings)
 _ARMS = {
     "ur5": ("dexforge-ur", "dexforge_ur"),
     "ur3e": ("dexforge-ur", "dexforge_ur"),
-    "z1": ("dexforge-unitree", "dexforge_unitree"),
-    "piper": ("dexforge-agilex", "dexforge_agilex"),
-    "franka_panda": ("dexforge-franka", "dexforge_franka"),
-    "xarm7": ("dexforge-ufactory", "dexforge_ufactory"),
-    "rizon4": ("dexforge-flexiv", "dexforge_flexiv"),
-    "rizon10": ("dexforge-flexiv", "dexforge_flexiv"),
 }
 
 
@@ -138,9 +132,7 @@ def load_arm(name: str) -> Arm:
         mod = getattr(importlib.import_module(oem_pkg), name)
     except ImportError:
         raise SystemExit(
-            f"cannot import {oem_pkg}.{name}; build it first: "
-            f"the per-OEM Python bindings were removed; the UR bindings are built from "
-            f"tools/sim_bindings (see its README)"
+            f"cannot import {oem_pkg}.{name}; build it first from tools/sim_bindings (see its README)"
         )
     return Arm(name, chain, limits, mod.fk, mod.solve, chain[0].parent, _link_meshes(urdf, name))
 

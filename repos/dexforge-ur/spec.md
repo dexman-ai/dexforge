@@ -58,8 +58,8 @@ dexzero kernel ──(CoreCommand / CoreState)──► UR plugin (UrDriver<Mode
 ```
 
 Crate layout in `dexforge-ur`:
-- **`src/ur/`** is shared by all models: RTDE, Dashboard, script loader, register contract, the generic `UrDriver<M: UrModel>`, state and command mapping, gripper conversion, and `calibration.conf` parsing.
-- **`src/drivers/<model>/`** holds model data only: generated kinematics, dynamics and IK, a generated `NOMINAL_DH`, the URDF and tests.
+- **`src/ur/`** is shared by all models: RTDE, Dashboard, script loader, register contract, the generic `UrDriver<M: UrModel>`, state and command mapping, gripper conversion, and loading a saved model file (`model=<path>`).
+- **`src/drivers/<model>/`** holds model data only: generated kinematics, dynamics and IK, the URDF and tests.
 - **Manifests and plugins** come one per variant (`<model>[_<end effector>]`).
 
 ## A3. Features
@@ -203,7 +203,7 @@ The UR mapping:
 
 **C11. Kinematics.**
 - DH is static per model: generated from UR's published description files and baked in at codegen time.
-- Per-robot calibration (`calibration.conf`) is applied through `set_calibration`. The analytic IK seeds, and dexhal refines on the calibrated chain.
+- Per-robot calibration comes from a saved model file (`tools/fetch_ur_model.py`): the controller's calibrated DH table (primary interface, KinematicsInfo) is installed through `set_calibration`. The analytic IK seeds, and dexhal refines on the calibrated chain. UR's standard-DH base and flange frames are the driver's, so no frame adapter is needed (`controller_dh_is_the_plugin_flange`).
 - No runtime-parametric IK.
 
 **C12. Plugins.** `PluginDriver::create_math()` takes no config, so either:
@@ -563,9 +563,8 @@ Outputs: doubles
   - `has_static_inertials: true` contradicts dexzero's docs for UR
   - `sensing.torque` with no `torque_constants`
   - the latency is likely understated; measure it
-- **Hand-written `NOMINAL_DH`** in `calibration.rs` duplicates the geometry in `arm.rs`.
 - **Missing implementation:** the driver is a stub, and there is no transport, no plugin and no `cdylib`.
-- **Verified, no issue:** the base and flange frames match the controller, and `calibration.rs` proves DH equals FK.
+- **Verified, no issue:** the base and flange frames match the controller, and a test proves DH equals FK.
 
 ---
 
@@ -595,7 +594,7 @@ The shared driver is implemented in `rust/src/ur/`. Every model and variant uses
 | WI-29 `write_command` | done | All declared modes, including 50. See deviation 2. |
 | WI-30 `read_states` | done | One record per RTDE packet (C5). `cmd_timestamp_echo` is the kernel's `cmd_timestamp`, rebuilt from a 512-entry ring. The C2 fields are filled; `receive_time` is the socket read time (C13). |
 | WI-31 contact and reflexes | done | Stop / yield / safety codes and the acknowledgement, verified on URSim with block 5 injection. |
-| WI-32 config plane | partial | Blocks 1, 2, 4 and 5, tare and setters are done. Not done: reading `calibration.conf`. |
+| WI-32 config plane | done | Blocks 1, 2, 4 and 5, tare and setters. Per-robot calibration comes from a saved model file instead of reading `calibration.conf` (deviation 1). |
 | WI-33 gripper | implemented, untested | URSim has no Robotiq; only the program compiles and runs. Needs hardware. |
 | WI-34 Cartesian / admittance | done (URSim) | 31 and 21 are verified. Wrench (40): v = F/D, and an opposite `F_virt` cancels the wrench. Admittance (50) is declared (`cartesian_admittance: true`) and verified on URSim: hold, 10 N at K 1000 → 1.00 cm, F_virt cancel, K 1000 → 500 mid-stream without a jump, task-frame change, line trace, release; 0 overruns. The `target_wrench` sign was fixed to dexhal's `F_virt` (the bias is `-F_virt`); dexzero's `test_hw_ursim.py` checks it. Hardware and dexzero latency-injection tests are still open; see deviation 6. |
 | WI-35 waypoints | done (URSim) | Selected when `control_freq_hz` < `ur.controller_freq_hz` (`WAYPOINT_PERIOD` = 1 / `control_freq_hz`). Verified at 100 Hz: joint ramp smooth to within URSim's clock slips, Cartesian pose + rotation, admittance in waypoint mode with a stiffness change; 0 overruns. See deviation 7. |
@@ -722,7 +721,7 @@ Deviations from the WIs:
 **WI-21: Refresh the URDF and regenerate** (C11, phase 1).
 - **Import from UR:** take `default_kinematics.yaml`, `physical_parameters.yaml`, `joint_limits.yaml` and `ur.urdf.xacro` from UR's official ROS2 description repo, and generate a URDF per model with xacro.
 - **Regenerate per model** with `C:\code\dexforge\codegen\scaffold.py` and `ssik build <urdf>`: `generated_dynamics.rs`, `ik_solver.rs`, and the test data.
-- **Generate `NOMINAL_DH`** from `default_kinematics.yaml`, and keep the DH-vs-FK test as the guard.
+- **Keep the DH-vs-FK test** (`controller_dh_is_the_plugin_flange`) as the guard that UR's DH frames are the driver's.
 - **Re-run** the DH-vs-FK, dynamics parity, IK and performance tests.
 - **Models:** UR5e first, then UR3e, UR10e, UR16e, UR20 and UR30 as needed. Decide whether CB3 UR5 is kept or dropped.
 
@@ -818,7 +817,7 @@ Deviations from the WIs:
   - Results are reported in `diag.config_ack_seq`, and a nack raises `fault_code` 5.
 - **Limits:** session-level limits map to block 5.
 - **TCP sync:** keep PolyScope's TCP equal to the kernel TCP.
-- **Vendor commands:** Dashboard passthrough, gripper calibrate (command flag bit 1), read `calibration.conf` (feeds `set_calibration`), contract version, force-detection parameters (block 2), test injection (block 7). These wait for the ack and return a nack as an error.
+- **Vendor commands:** Dashboard passthrough, gripper calibrate (command flag bit 1), contract version, force-detection parameters (block 2), test injection (block 7). These wait for the ack and return a nack as an error. Per-robot calibration is not a vendor command: it comes from a saved model file.
 
 **WI-33: Gripper** (C10, B4, phase 2).
 - **Script:** the `rqcontrol.script` changes from B4: renumbered registers, int timestamp echo, calibration on request. Validate on hardware.
