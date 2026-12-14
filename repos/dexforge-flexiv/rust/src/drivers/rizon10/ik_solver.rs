@@ -120,7 +120,7 @@ pub fn solve(
 /// Delegates to the SymPy-generated, branch-free symbolic FK in
 /// [`generated_kinematics::fk`] (regenerate with `codegen/generate_dynamics.py`).
 /// The shared [`rizon_common`] solver keeps using its `Model`-based FK so the
-/// algebraic root refinement reproduces the reference dataset bit-for-bit.
+/// algebraic root refinement uses the same POE chain as the Python reference.
 pub fn fk(q: &[f64; 7]) -> SMatrix<f64, 4, 4> {
     let acc = super::generated_kinematics::fk(q);
     SMatrix::<f64, 4, 4>::from_fn(|i, j| acc[i][j])

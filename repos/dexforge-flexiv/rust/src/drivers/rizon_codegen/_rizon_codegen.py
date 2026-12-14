@@ -1,5 +1,9 @@
 """Shared codegen helpers for the Flexiv Rizon (Rizon4 / Rizon10) IK ports.
 
+This file, ``generate_code.py`` and ``generate_test_data.py`` live once, in
+``drivers/rizon_codegen/`` (next to ``rizon_common.rs``), and generate every
+Rizon arm. Each arm keeps only its ssik artifact in ``<arm>/codegen/``.
+
 The Rizon arms are ``jointlock.seven_r`` (tier 1) 7R arms: locking joint
 ``_LOCK_IDX`` (= 2, **no chain reversal**) collapses each arm to a series of
 6R sub-chains, one per lock sample. Each 6R sub-chain is solved with the
@@ -9,9 +13,11 @@ deterministic **Raghavan-Roth** kernel that already backs the Piper driver
 This module composes the per-sample RR derivation with the *same* build-time
 codegen ssik uses for its tier-2 artifacts
 (``ssik.codegen._compose.general_6r``), then re-emits the per-sample
-``_build_pq_matrices`` body and DH/RR-meta constants as Rust. The reused
-Piper AST walker guarantees the floating-point accumulation order matches the
-Python reference bit-for-bit.
+``_build_pq_matrices`` body and DH/RR-meta constants as Rust. The PQ builders
+keep the reference's floating-point operation order, except that literal
+rounding residue (``|c - round(c)| < 1e-12``, e.g. ``6.12e-17`` for
+``cos(pi/2)``) is snapped to the exact integer and folded away, so solutions
+match the Python reference to rounding rather than bit-for-bit.
 
 Composing one 6R sub-chain costs ~45 s (sympy derivation + ``cse``), so the
 16 compositions per arm are cached on disk under ``$TMPDIR`` keyed by the
@@ -38,7 +44,7 @@ ARMS = {
     "rizon10": "ssik.prebuilt.rizon10_ik",
 }
 
-DRIVERS_ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), "..", ".."))
+DRIVERS_ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
 _CACHE_DIR = os.path.join(tempfile.gettempdir(), "rizon_compose_cache")
 
 
@@ -135,7 +141,7 @@ def rmat4(m) -> str:
 
 
 # ---------------------------------------------------------------------------
-# PQ builder AST -> Rust (identical accumulation order to generate_code.py)
+# PQ builder AST -> Rust (reference accumulation order, residue snapped)
 # ---------------------------------------------------------------------------
 
 
@@ -149,49 +155,121 @@ def _name_map(nid: str) -> str:
     raise ValueError("unknown name " + nid)
 
 
-def _emit(node) -> str:
+# Tolerance for snapping a composed literal to the nearest integer. The sympy
+# derivation carries floating-point residue such as ``6.12e-17`` for
+# ``cos(pi/2)``; snapping it to an exact ``0`` (or ``1.0000000000000002`` to
+# ``1``) and folding the result removes about half of every builder. Same
+# tolerance as ``codegen/generate_dynamics.py``.
+_SNAP_TOL = 1e-12
+
+
+def _snap(value: float) -> float:
+    rounded = float(round(value))
+    return rounded if abs(value - rounded) < _SNAP_TOL else float(value)
+
+
+# A folded value is either a ``float`` constant or a Rust expression ``str``.
+def _code(v) -> str:
+    if isinstance(v, str):
+        return v
+    return f"({rfloat(v)})" if v < 0 else rfloat(v)
+
+
+def _neg(v):
+    if isinstance(v, str):
+        return f"(-{v})"
+    return -v if v != 0.0 else 0.0
+
+
+def _fold(node, consts: dict[str, float | str]):
+    """Fold ``node`` to a ``float`` or a Rust expression string.
+
+    Literals are snapped with :func:`_snap`; additions of ``0`` and products
+    with ``0`` / ``±1`` are simplified away, and names bound in ``consts`` (to
+    a constant or another name) are substituted.
+    """
     if isinstance(node, ast.BinOp):
         op = node.op
-        l = _emit(node.left)
-        r = _emit(node.right)
-        if isinstance(op, ast.Add):
-            return f"({l} + {r})"
-        if isinstance(op, ast.Sub):
-            return f"({l} - {r})"
-        if isinstance(op, ast.Mult):
-            return f"({l} * {r})"
-        if isinstance(op, ast.Div):
-            return f"({l} / {r})"
         if isinstance(op, ast.Pow):
             assert isinstance(node.right, ast.Constant), ast.dump(node)
             e = node.right.value
-            base = _emit(node.left)
+            base = _fold(node.left, consts)
+            if not isinstance(base, str):
+                return _snap(base**e)
             if e == 2:
                 return f"({base} * {base})"
             if e == 3:
                 return f"({base} * {base} * {base})"
             raise ValueError("pow " + str(e))
+        l = _fold(node.left, consts)
+        r = _fold(node.right, consts)
+        if not isinstance(l, str) and not isinstance(r, str):
+            if isinstance(op, ast.Add):
+                return _snap(l + r)
+            if isinstance(op, ast.Sub):
+                return _snap(l - r)
+            if isinstance(op, ast.Mult):
+                return _snap(l * r)
+            if isinstance(op, ast.Div):
+                return _snap(l / r)
+            raise ValueError("op " + ast.dump(op))
+        if isinstance(op, ast.Add):
+            if l == 0.0:
+                return r
+            if r == 0.0:
+                return l
+            return f"({_code(l)} + {_code(r)})"
+        if isinstance(op, ast.Sub):
+            if r == 0.0:
+                return l
+            if l == 0.0:
+                return _neg(r)
+            return f"({_code(l)} - {_code(r)})"
+        if isinstance(op, ast.Mult):
+            if l == 0.0 or r == 0.0:
+                return 0.0
+            if l == 1.0:
+                return r
+            if r == 1.0:
+                return l
+            if l == -1.0:
+                return _neg(r)
+            if r == -1.0:
+                return _neg(l)
+            return f"({_code(l)} * {_code(r)})"
+        if isinstance(op, ast.Div):
+            if l == 0.0:
+                return 0.0
+            if r == 1.0:
+                return l
+            return f"({_code(l)} / {_code(r)})"
         raise ValueError("op " + ast.dump(op))
     if isinstance(node, ast.UnaryOp):
         if isinstance(node.op, ast.USub):
-            return f"(-{_emit(node.operand)})"
+            return _neg(_fold(node.operand, consts))
         if isinstance(node.op, ast.UAdd):
-            return _emit(node.operand)
+            return _fold(node.operand, consts)
         raise ValueError
     if isinstance(node, ast.Constant):
-        return rfloat(node.value)
+        return _snap(node.value)
     if isinstance(node, ast.Name):
-        return _name_map(node.id)
+        name = _name_map(node.id)
+        return consts.get(name, name)
     if isinstance(node, ast.Call):
         raise ValueError("unexpected call " + ast.dump(node))
     raise ValueError("node " + ast.dump(node))
+
+
+_IDENT = re.compile(r"\b(?:pq_x|t)\d+\b")
 
 
 def render_pq_builder(src: str, fn_name: str) -> str:
     """Render the composed ``_build_pq_matrices`` body as a Rust function.
 
     ``src`` is the full composed-module source text (the function cannot be
-    recovered with ``inspect`` because it is produced via ``exec``).
+    recovered with ``inspect`` because it is produced via ``exec``). Literal
+    residue is snapped and folded (see :func:`_fold`), and the lets and
+    parameters left unused are dropped or underscored.
     """
     mod = ast.parse(src)
     fn = next(
@@ -200,6 +278,7 @@ def render_pq_builder(src: str, fn_name: str) -> str:
         if isinstance(node, ast.FunctionDef) and node.name == "_build_pq_matrices"
     )
 
+    consts: dict[str, float | str] = {}
     lets: list[tuple[str, str]] = []
     arrays: dict[str, list[list[str]]] = {}
     for stmt in fn.body:
@@ -208,24 +287,42 @@ def render_pq_builder(src: str, fn_name: str) -> str:
             if isinstance(tgt, ast.Name):
                 nid = tgt.id
                 if nid.startswith("_pq_x"):
-                    lets.append((_name_map(nid), _emit(stmt.value)))
+                    name = _name_map(nid)
+                    value = _fold(stmt.value, consts)
+                    if isinstance(value, str) and not _IDENT.fullmatch(value):
+                        lets.append((name, value))
+                    else:
+                        # Constants and bare aliases (``1.0 * t3``) are inlined.
+                        consts[name] = value
                 elif nid in ("p_sin", "p_cos", "p_one", "q"):
                     call = stmt.value
                     lst = call.args[0]
                     rows = []
                     for row in lst.elts:
-                        rows.append([_emit(e) for e in row.elts])
+                        rows.append([_code(_fold(e, consts)) for e in row.elts])
                     arrays[nid] = rows
         elif isinstance(stmt, ast.Return):
             pass
+
+    # Drop the lets that snapping left unreferenced.
+    used = {m for rows in arrays.values() for row in rows for e in row for m in _IDENT.findall(e)}
+    live: list[tuple[str, str]] = []
+    for name, expr in reversed(lets):
+        if name in used:
+            live.append((name, expr))
+            used.update(_IDENT.findall(expr))
+    lets = live[::-1]
+
+    def param(i: int) -> str:
+        return f"t{i}: f64" if f"t{i}" in used else f"_t{i}: f64"
 
     out: list[str] = []
     out.append("#[allow(clippy::all)]")
     out.append("#[allow(unused_parens)]")
     out.append("#[allow(clippy::too_many_lines)]")
     out.append(f"pub(crate) fn {fn_name}(")
-    out.append("    t0: f64, t1: f64, t2: f64, t3: f64, t4: f64, t5: f64,")
-    out.append("    t6: f64, t7: f64, t8: f64, t9: f64, t10: f64, t11: f64,")
+    out.append("    " + ", ".join(param(i) for i in range(6)) + ",")
+    out.append("    " + ", ".join(param(i) for i in range(6, 12)) + ",")
     out.append(") -> ([[f64; 9]; 14], [[f64; 9]; 14], [[f64; 9]; 14], [[f64; 8]; 14]) {")
     for name, expr in lets:
         out.append(f"    let {name} = {expr};")

@@ -44,24 +44,16 @@ pub const BASE_LINK: &str = "base_link";
 /// End-effector link name in the URDF.
 pub const EE_LINK: &str = "ee_link";
 
-/// Geometry literals of `ur5_ik.py`'s `_solve_algebraic`, verbatim.
+/// Geometry literals of `ur5_ik.py`'s `_solve_algebraic`.
 const MODEL: Model = Model {
     d1: 0.1625,
     d4: 0.1333,
     d5: 0.0997,
     d6: 0.0996,
-    neg_p5_y: 0.0996,
     a2: 0.425,
     a3: 0.3922,
-    dinr_c10: 6.09874105975382e-18,
-    dinr_cy: 6.10486429374955e-18,
     q3_r_sq: 0.0277838892250000_f64,
     q3_rhs0: 0.176107365,
-    q3_phi0: -2.08115015714358e-17,
-    q2_c0: 8.16227091631711e-18,
-    q2_c1: 4.99794947572064e-34,
-    q2_c2: 2.40153237312796e-17,
-    q2_c3: 2.60237444818813e-17,
 };
 
 // ---------------------------------------------------------------------------

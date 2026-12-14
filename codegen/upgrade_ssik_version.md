@@ -102,6 +102,7 @@ python codegen/ssik_artifact.py inspect /tmp/upgrade/<arm>_ik.py --arm <arm>
   3. Recompile symbolic kinematics/dynamics (`python codegen/generate_dynamics.py --artifact $D/codegen/<arm>_ik.py --urdf $D/<arm>.urdf --base <base> --ee <ee> --arm <arm> --output $D/generated_dynamics.rs`).
 - **Solver algorithm or algebraic block change:**
   - Retranslate `ik_solver.rs` with a coding agent following [`codegen/new_driver.md`](new_driver.md) (Steps 3–4) and [`codegen/translate_ssik_artifact.md`](translate_ssik_artifact.md).
+  - UR arms have no generator, so Step 5.1 will not pick up their changes. Re-port any `_solve_algebraic` change in `ur5_ik.py` / `ur3e_ik.py` by hand into the shared `repos/dexforge-ur/rust/src/drivers/ur_common.rs` and the arms' `MODEL` constants, re-snapping rounding residue (see that file's module docs).
 - **Upstream `ssik` test suite changes (`tests/test_prebuilt_*.py`, `_hypothesis_strategies.py`):**
   - If `ssik` modified its shared prebuilt sanity/fuzz tests (e.g., non-singular `q*` sampling filters, `tight_policy` + `allow_refinement` checks, or FK residual ceilings) or added new common prebuilt contract tests, port those changes into [`codegen/templates/arm/arm.rs.tmpl`](templates/arm/arm.rs.tmpl) (see `flange_all_closes_on_fk_targets` and `ssik_non_singular_roundtrip_and_tight_policy_suite`) and per-arm `ik_solver.rs` test modules, then regenerate `arm.rs` across all arms (`python codegen/scaffold.py ... --only arm.rs`).
 
@@ -115,8 +116,7 @@ For arms in categories 2–4 (general-6R and 7-DOF joint-lock):
 python repos/dexforge-franka/rust/src/drivers/franka_panda/codegen/generate_code.py
 python repos/dexforge-ufactory/rust/src/drivers/xarm7/codegen/generate_code.py
 python repos/dexforge-agilex/rust/src/drivers/piper/codegen/generate_code.py
-python repos/dexforge-flexiv/rust/src/drivers/rizon4/codegen/generate_code.py
-python repos/dexforge-flexiv/rust/src/drivers/rizon10/codegen/generate_code.py
+python repos/dexforge-flexiv/rust/src/drivers/rizon_codegen/generate_code.py        # all Rizon arms
 ```
 
 ### 5.2 Regenerate `ssik` IK reference datasets (`test_data.bin` & `test_data.rs`)
@@ -126,8 +126,7 @@ python repos/dexforge-ur/rust/src/drivers/ur5/codegen/generate_test_data.py
 python repos/dexforge-franka/rust/src/drivers/franka_panda/codegen/generate_test_data.py
 python repos/dexforge-ufactory/rust/src/drivers/xarm7/codegen/generate_test_data.py
 python repos/dexforge-agilex/rust/src/drivers/piper/codegen/generate_test_data.py
-python repos/dexforge-flexiv/rust/src/drivers/rizon4/codegen/generate_test_data.py
-python repos/dexforge-flexiv/rust/src/drivers/rizon10/codegen/generate_test_data.py
+python repos/dexforge-flexiv/rust/src/drivers/rizon_codegen/generate_test_data.py   # all Rizon arms
 python repos/dexforge-unitree/rust/src/drivers/z1/codegen/generate_test_data.py
 ```
 

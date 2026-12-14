@@ -29,11 +29,12 @@ and xArm7 regression sets:
 The retained ``(pose, solutions, singular)`` triples are written as a Rust
 source module (``src/drivers/<arm>/test_data.rs``).
 
-Run from the repository root:
+Run from ``repos/dexforge-flexiv/rust/src/drivers``; this one shared copy
+serves every Rizon arm:
 
     pip install "ssik==1.2.4" numpy
-    python codegen/generate_test_data.py            # both arms
-    python codegen/generate_test_data.py rizon4     # one arm
+    python rizon_codegen/generate_test_data.py            # all arms
+    python rizon_codegen/generate_test_data.py rizon10    # one arm
 """
 
 from __future__ import annotations
@@ -51,7 +52,7 @@ if str(_CODEGEN_DIR) not in sys.path:
 
 import _rizon_codegen as cg  # noqa: E402
 
-_DRIVERS_ROOT = _CODEGEN_DIR.parents[1]
+_DRIVERS_ROOT = _CODEGEN_DIR.parent
 _REPO_ROOT = _DRIVERS_ROOT.parents[4]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))

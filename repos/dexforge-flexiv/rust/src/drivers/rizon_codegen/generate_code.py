@@ -10,14 +10,15 @@ and emits:
   (linearity / left- & right-bilinear / drop joint), plus the full 7R POE
   chain (axes / T_left / T_right) and the home pose (joint limits live in arm.rs).
 * ``src/drivers/<arm>/pq.rs`` — the 16 per-sample ``(P_sin, P_cos, P_one, Q)``
-  builders (``sympy.cse``'d, reproduced bit-for-bit) and a function-pointer
-  table indexed by lock sample.
+  builders (``sympy.cse``'d, rounding residue snapped to exact integers and
+  folded) and a function-pointer table indexed by lock sample.
 
-Usage::
+Usage (run from ``repos/dexforge-flexiv/rust/src/drivers``; one shared copy
+serves every Rizon arm)::
 
     pip install "ssik==1.2.4" numpy sympy
-    python codegen/generate_code.py            # both arms
-    python codegen/generate_code.py rizon4     # one arm
+    python rizon_codegen/generate_code.py            # all arms
+    python rizon_codegen/generate_code.py rizon10    # one arm
 
 Composition is cached on disk (see ``_rizon_codegen``), so re-runs are cheap.
 """
@@ -61,7 +62,7 @@ def _emit_consts(arm: str) -> None:
     o: list[str] = []
     o.append("//! AUTO-GENERATED baked constants for the Flexiv " + arm.title() + ".")
     o.append("//! Do not edit by hand. Regenerate with")
-    o.append("//! `python codegen/generate_code.py " + arm + "`.")
+    o.append("//! `python rizon_codegen/generate_code.py " + arm + "`.")
     o.append("//!")
     o.append("//! The arm is solved by `jointlock.seven_r` (lock joint " + str(ref._LOCK_IDX) + ",")
     o.append("//! no chain reversal) wrapping a deterministic Raghavan-Roth 6R inner")
@@ -164,11 +165,12 @@ def _emit_pq(arm: str) -> None:
     o.append("//! Per-sample Raghavan-Roth `(P_sin, P_cos, P_one, Q)` builders for the")
     o.append("//! Flexiv " + arm.title() + ", one per locked 6R sub-chain.")
     o.append("//!")
-    o.append("//! Machine-generated (sympy `cse`) and reproduced without manual edits so")
-    o.append("//! the floating-point accumulation order matches the Python reference")
-    o.append("//! bit-for-bit. Regenerate with `codegen/generate_code.py`.")
+    o.append("//! Machine-generated (sympy `cse`). Literal rounding residue (such as")
+    o.append("//! `6.12e-17` for `cos(pi/2)`) is snapped to the exact integer and folded")
+    o.append("//! away; the remaining operation order matches the Python reference.")
+    o.append("//! Regenerate with `rizon_codegen/generate_code.py " + arm + "`.")
     o.append("")
-    o.append("// Do not edit by hand. See codegen/generate_code.py.")
+    o.append("// Do not edit by hand. See rizon_codegen/generate_code.py.")
     o.append("")
     o.append("/// Signature of a per-sample PQ builder.")
     o.append("pub(crate) type PqBuilder = fn(")

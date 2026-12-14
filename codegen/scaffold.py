@@ -428,6 +428,7 @@ def scaffold(
         "max_solutions": info.max_solutions,
         "family_title": info.family_title,
         "reference_driver_dir": info.reference_driver_dir,
+        "reference_codegen_dir": info.reference_codegen_dir,
         "dexhal_path": _rel_any(dexhal_dir, layout.crate_dir)
         if _is_below(layout.crate_dir, repo_root)
         else dexhal_dir.resolve().as_posix(),
@@ -518,7 +519,7 @@ def _next_steps(res: ScaffoldResult, repo_root: Path) -> str:
     ]
     if info.generate_code:
         steps.append(
-            f"Adapt {ref}/codegen/generate_code.py into {d}/codegen/generate_code.py "
+            f"Adapt {info.reference_codegen_dir}/generate_code.py into {d}/codegen/generate_code.py "
             f"(writes {', '.join(info.baked_files)}) and run it."
         )
     if info.note:
