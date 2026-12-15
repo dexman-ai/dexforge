@@ -358,7 +358,7 @@ One script supports both. The deployment picks the mode with manifest `control_f
 
 ## B1. What dexware has
 
-Sources (`C:\code\dexware\dexware\arm\ur`):
+Sources (the dexware repository, `dexware/arm/ur`):
 - **Python:** `connection.py` (RTDE, script upload), `arm\robot.py` (server loop, command and state), `arm\data.py`.
 - **Scripts:** `realtime\{urcontrol, urcommon, rqcontrol, rqlib, main, no_op}.script`.
 - **Register map:** `realtime\config.xml`.
@@ -635,7 +635,7 @@ Deviations from the WIs:
    - A refused step stops the arm for that cycle and reports override type 4 (unreachable). It is not latched: a reachable target resumes motion. Verified on URSim (`ursim_cartesian_ik`), with 0 overruns in all tests.
 9. **Host–controller clock sync is only partly ported.** dexware's `connection.py` estimated `_hw_clock_offset` (host receive time − controller `timestamp`, re-estimated from every sample whose echo arrived within 4 ms of the command) and reported host-clock state timestamps. Here every packet carries both clocks: `CoreState.hw_timestamp` is the raw controller time and `receive_time` is the host receive time on the shared `perf_counter` timebase (C13). Receive time includes the network and reader-thread latency (a fraction of a ms on a LAN); the kernel's filtered estimator (dexhal item 63) removes it and writes the mapped `timestamp`.
 
-## dexhal contract (`C:\code\dexforge\dexhal`)
+## dexhal contract (`dexhal/`)
 
 **WI-1: Command timestamp and echo** (C1, phase 1).
 - Add `CoreCommand.cmd_timestamp` and `CoreState.cmd_timestamp_echo`, with the NaN rules.
@@ -669,7 +669,7 @@ Deviations from the WIs:
 - `HostClock` in dexhal; `dexhal_plugin::perf_counter`; plugin `ABI_VERSION` 5 with the `clock` argument on `driver_create` and `PluginDriver::create(config, clock)`.
 - Mock driver stamps `host_timestamp`; sim bindings expose the new fields in `state_layout()`.
 
-## dexzero (`C:\code\dexzero`)
+## dexzero
 
 **WI-11: Use the command echo** (phase 1).
 - Measure the round trip from `cmd_timestamp_echo` when it is finite.
@@ -682,7 +682,7 @@ Deviations from the WIs:
 - §6 multi-arm arbitration aligns ticks by `state.timestamp` (D6).
 
 **WI-14: Reflex threshold fix** (phase 2).
-- Stop rotating and `abs`-ing threshold boxes ([executor.rs](C:/code/dexzero/kernel/src/executor.rs:2332)); this also stops NaN axes turning into 0.
+- Stop rotating and `abs`-ing threshold boxes (dexzero `kernel/src/executor.rs`); this also stops NaN axes turning into 0.
 - Send thresholds in the command frame with `reflex_frame`.
 
 **WI-15: Reflex reporting** (phase 2).
@@ -702,7 +702,7 @@ Deviations from the WIs:
 - A per-arm option to stream time-stamped waypoints at the manifest `control_freq_hz` instead of the 500 Hz dense reference.
 - `cmd_timestamp` is the time the reference applies (D1).
 
-**WI-19: Docs** (phase 2). Fix the [compliance.md](C:/code/dexzero/docs/specs/compliance.md) §8 line that says no field reports a native reflex. Document:
+**WI-19: Docs** (phase 2). Fix the dexzero `docs/specs/compliance.md` §8 line that says no field reports a native reflex. Document:
 - the reflex frame
 - the acknowledgement
 - NaN as disabled
@@ -710,17 +710,17 @@ Deviations from the WIs:
 
 **WI-41: Adopt contract 0.4** (phase 1).
 - IPC state layout (`ipc/src/lib.rs` `state`), `client.py` field map, recorder and docs (`ipc.md`, `api.md`, `compliance.md`) carry the C2 fields as first-class fields, not aux.
-- [mcap.py](C:/code/dexzero/python/dexzero/mcap.py:313) publishes the mapped `timestamp` (contract 0.5) as the frame time, keeping `hw_timestamp` and `receive_time` alongside, so arm states align with camera frames. This waits on the dexzero client-timebase item.
+- The recording carries the mapped `timestamp` (contract 0.5) as the frame time, with `hw_timestamp` and `receive_time` alongside, so arm states align with camera frames. dexzero's MCAP recorder (`mcap.py`) that this item named is gone: the kernel's `state` channel now carries a schema that names `timestamp` as its time field, and recorders read the channel directly.
 - The executor uses `override_code` and `wrench_valid` (do not run force reflexes on an invalid wrench) and `speed_scaling` (WI-17).
 - ~~Fix the pre-existing dexhal drift that keeps the kernel from building~~ (done with dexhal item 63): `inverse_kinematics` → `ik_one(…, IkKind::Near)`, `DynamicsSource::Learned`, and the UR manifest's vendor section stripped in `routes_and_7dof.rs`.
 
 **WI-20: UR arm configuration** (phase 1). Add `[[arm]]` params (IP, model, end effector) following WI-10, and an integration test against URSim.
 
-## dexforge-ur (`C:\code\dexforge\repos\dexforge-ur`)
+## dexforge-ur (`repos/dexforge-ur`)
 
 **WI-21: Refresh the URDF and regenerate** (C11, phase 1).
 - **Import from UR:** take `default_kinematics.yaml`, `physical_parameters.yaml`, `joint_limits.yaml` and `ur.urdf.xacro` from UR's official ROS2 description repo, and generate a URDF per model with xacro.
-- **Regenerate per model** with `C:\code\dexforge\codegen\scaffold.py` and `ssik build <urdf>`: `generated_dynamics.rs`, `ik_solver.rs`, and the test data.
+- **Regenerate per model** with `codegen/scaffold.py` and `ssik build <urdf>`: `generated_dynamics.rs`, `ik_solver.rs`, and the test data.
 - **Keep the DH-vs-FK test** (`controller_dh_is_the_plugin_flange`) as the guard that UR's DH frames are the driver's.
 - **Re-run** the DH-vs-FK, dynamics parity, IK and performance tests.
 - **Models:** UR5e first, then UR3e, UR10e, UR16e, UR20 and UR30 as needed. Decide whether CB3 UR5 is kept or dropped.
@@ -851,7 +851,7 @@ Deviations from the WIs:
 
 **WI-37: Plugin export** (C12, phase 1).
 - `crate-type = ["rlib", "cdylib"]` and a `dexhal-plugin` dependency.
-- A `plugin.rs` per variant, modelled on [the mock's](C:/code/dexforge/dexhal/mock/rust/src/plugin.rs).
+- A `plugin.rs` per variant, modelled on [the mock's](../../dexhal/mock/rust/src/plugin.rs).
 - `create(config)` parses IP and the startup payload/TCP. The gripper counts come from the manifest. [r7]
 - Keep `forbid(unsafe_code)`.
 

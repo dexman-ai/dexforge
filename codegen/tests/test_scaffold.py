@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import re
 import sys
 from pathlib import Path
@@ -18,7 +19,9 @@ sys.path.insert(0, str(_CODEGEN))
 import scaffold as S  # noqa: E402
 
 UR5_URDF = _REPO / "repos" / "dexforge-ur" / "rust" / "src" / "drivers" / "ur5" / "ur5.urdf"
-UR5_ARTIFACT = Path(ssik.__file__).resolve().parent / "prebuilt" / "universal_robots" / "ur5_ik.py"
+# Resolved by import, as `ssik_artifact.load_artifact` does: when ssik moves its
+# prebuilt artifacts this fails at collection instead of skipping the tests.
+UR5_ARTIFACT = Path(importlib.import_module("ssik.prebuilt.ur5_ik").__file__).resolve()
 
 
 def test_render_requires_every_placeholder():
@@ -83,8 +86,6 @@ def test_struct_name():
 
 @pytest.fixture(scope="module")
 def ur5_scaffold(tmp_path_factory):
-    if not UR5_URDF.is_file() or not UR5_ARTIFACT.is_file():
-        pytest.skip("ur5 URDF / ssik prebuilt not available")
     repos = tmp_path_factory.mktemp("repos")
     res = S.scaffold("ur", "ur5", UR5_URDF, "base_link", "ee_link", artifact=UR5_ARTIFACT, repos_dir=repos)
     return res
@@ -238,7 +239,5 @@ def test_perf_test_appends_each_arm_once(tmp_path):
 
 
 def test_scaffold_rejects_mismatched_links(tmp_path):
-    if not UR5_URDF.is_file() or not UR5_ARTIFACT.is_file():
-        pytest.skip("ur5 URDF / ssik prebuilt not available")
     with pytest.raises(ValueError, match="does not match"):
         S.scaffold("ur", "ur5", UR5_URDF, "base_link", "tool0", artifact=UR5_ARTIFACT, repos_dir=tmp_path)

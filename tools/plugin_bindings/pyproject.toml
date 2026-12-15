@@ -1,0 +1,12 @@
+[build-system]
+requires = ["maturin>=1.5,<2"]
+build-backend = "maturin"
+
+[project]
+name = "dexforge-plugin-bindings"
+version = "0.1.0"
+requires-python = ">=3.9"
+description = "Python access to dexhal driver plugins (FK and IK of any arm) for the DexForge tools."
+
+[tool.maturin]
+module-name = "dexforge_plugin"

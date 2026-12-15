@@ -5,7 +5,7 @@ FK and IK go through the arm's dexhal driver plugin (``repos/<oem>/plugins/<arm>
 built as a ``.dll``/``.so``/``.dylib``), loaded with ``dexhal_plugin`` exactly as the
 dexzero kernel loads its planner model, so the viewer runs the kernel's IK
 (``ik_all``), TCP offset and calibration (``--config``, e.g. ``model=<file>``).
-The loader is ``dexforge_ur.PluginMath`` from ``tools/sim_bindings``; it works for
+The loader is ``dexforge_plugin.PluginMath`` from ``tools/plugin_bindings``; it works for
 any arm's plugin. The arm is drawn from the driver's URDF kinematic chain, in
 the model's base frame. Links use the meshes in ``tools/meshes/<arm>`` when
 present (``tools/fetch_arm_meshes.py`` fetches the OEM meshes for most arms),
@@ -70,7 +70,7 @@ class Arm:
     name: str
     chain: List["gd.UrdfJoint"]
     limits: List[Tuple[float, float]]
-    math: object  # dexforge_ur.PluginMath
+    math: object  # dexforge_plugin.PluginMath
     plugin: Path
     base_link: str = ""
     # link name -> (stl path, pos, rpy) for links that have a local mesh
@@ -176,9 +176,9 @@ def load_arm(name: str, plugin: Optional[Path] = None, config: str = "") -> Arm:
     declared = _joint_limits(urdf)
     limits = [declared.get(jt.name, (-np.pi, np.pi)) for jt in chain if jt.actuated]
     try:
-        plugin_math = importlib.import_module("dexforge_ur").PluginMath
+        plugin_math = importlib.import_module("dexforge_plugin").PluginMath
     except (ImportError, AttributeError):
-        raise SystemExit("cannot import dexforge_ur.PluginMath; build tools/sim_bindings first (see its README)")
+        raise SystemExit("cannot import dexforge_plugin.PluginMath; build tools/plugin_bindings first (see its README)")
     try:
         math = plugin_math(str(plugin), config)
     except RuntimeError as e:

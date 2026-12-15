@@ -82,6 +82,11 @@ class IkTestDataTests(unittest.TestCase):
                 ],
                 ssik_version="1.2.3",
             )
+            # An arm directory holds an `arm.rs`; a shared generator directory
+            # next to it (such as `rizon_codegen`) is not an arm.
+            (driver_dir / "arm.rs").write_text("", encoding="utf-8")
+            (driver_dir.parent / "shared_codegen").mkdir()
+            self.assertEqual(ik_test_data.list_known_arms(root), ["ur5"])
             with self.assertRaises(RuntimeError) as ctx:
                 ik_test_data.verify_all_arms_ssik_version(root)
             self.assertIn("1.2.3", str(ctx.exception))

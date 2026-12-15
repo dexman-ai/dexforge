@@ -1,0 +1,19 @@
+[package]
+name = "dexforge-plugin-bindings"
+version = "0.1.0"
+edition = "2021"
+description = "Python access to dexhal driver plugins for the DexForge tools (tools/visualize_ik.py, tools/tests). Not part of the product crates."
+license = "BSD-3-Clause"
+publish = false
+
+[lib]
+name = "dexforge_plugin"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.23", features = ["extension-module"] }
+dexhal = { path = "../../dexhal" }
+dexhal-plugin = { path = "../../dexhal/plugin" }
+
+# Standalone workspace root: keeps cargo from attaching this crate to any repo workspace.
+[workspace]

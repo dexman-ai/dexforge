@@ -1,8 +1,8 @@
 //! The controller's own kinematics, read from the primary interface (port
 //! 30001): the robot-state packet's KinematicsInfo (the calibrated DH table)
 //! and ConfigurationData (robot type). The driver compares them with an
-//! installed calibration at connect; `tools/fetch_ur_model.py` in dexzero
-//! reads the same packet to save an arm's model.
+//! installed calibration at connect; `tools/fetch_ur_model.py` in this
+//! repository reads the same packet to save an arm's model.
 
 use std::io::Read as _;
 use std::net::TcpStream;

@@ -63,11 +63,15 @@ def resolve_arm_driver_dir(repo_root: Path, arm: str) -> Optional[Path]:
 
 
 def list_known_arms(repo_root: Path) -> List[str]:
-    """Return arm directory names discovered under OEM driver trees."""
+    """Return the arm directories under the OEM driver trees: those holding an ``arm.rs``.
+
+    Other directories next to them (shared generators such as ``rizon_codegen``)
+    are not arms and have no reference dataset.
+    """
     arms: List[str] = []
     for drivers_root in iter_oem_driver_roots(repo_root):
         for child in sorted(drivers_root.iterdir()):
-            if child.is_dir() and not child.name.startswith("."):
+            if (child / "arm.rs").is_file():
                 arms.append(child.name)
     return sorted(set(arms))
 

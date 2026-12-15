@@ -2,7 +2,7 @@
 
 SO-ARM101 (Hugging Face [LeRobot](https://github.com/huggingface/lerobot) /
 [TheRobotStudio SO-ARM100](https://github.com/TheRobotStudio/SO-ARM100)) for
-[`dexhal`](../dexhal/README.md): generated kinematics and dynamics, numeric IK, a five-joint
+[`dexhal`](../../dexhal/README.md): generated kinematics and dynamics, numeric IK, a five-joint
 `ArmModel`, and a manifest. The crate in `rust/` links against `dexhal`.
 
 ```sh
@@ -62,11 +62,11 @@ a typed command is almost never in it. Two entry points, both in `so101::model`:
 * `solve_nearest` returns the **closest reachable configuration** and its position / orientation
   error, so the caller decides what is close enough (weighted least squares from the seed and a fixed
   set of spread starts; deterministic and bounded). It is separate
-  from `ArmModel::flange_all` / `flange_one` on purpose: that contract promises solutions that close. Python:
-  `dexforge_lerobot.so101.ik_project(pose, q_seed)`. Near a joint limit the fit is clamped into the
-  limits and the reported error says so; it does not search along the limit.
+  from `ArmModel::flange_all` / `flange_one` on purpose: that contract promises solutions that close.
+  Near a joint limit the fit is clamped into the limits and the reported error says so; it does not
+  search along the limit.
 
-A simulator can use `ik_project` for Cartesian commands, with a documented default tolerance.
+A simulator can use `solve_nearest` for Cartesian commands, with a documented default tolerance.
 
 ## Provenance of the model
 

@@ -116,7 +116,7 @@ jobs:
         run: cargo build --release --manifest-path dexhal/Cargo.toml --target thumbv7em-none-eabihf
 
   tools:
-    name: Arm math bindings tools
+    name: Python plugin bindings (tools)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -129,15 +129,20 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install test dependencies and arm bindings
+      - name: Build the UR driver plugins (loaded by the tests)
+        run: cargo build --release --workspace --manifest-path repos/dexforge-ur/Cargo.toml
+
+      - name: Install test dependencies and the plugin bindings
         run: |
           python -m venv .venv
           source .venv/bin/activate
           python -m pip install --upgrade pip
-          python -m pip install numpy scipy pytest
-          python -m pip install ./tools/sim_bindings ./tools/sim_bindings_lerobot
+          python -m pip install numpy pytest
+          python -m pip install ./tools/plugin_bindings
 
       - name: Run tools tests
+        env:
+          DEXFORGE_REQUIRE_PLUGINS: "1"
         run: |
           source .venv/bin/activate
           python -m pytest tools/tests -v

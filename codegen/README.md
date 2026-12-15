@@ -229,7 +229,6 @@ See [`upgrade_ssik_version.md`](upgrade_ssik_version.md) when upgrading the `ssi
 | `README.md` | This architecture and workflow specification. |
 | `new_driver.md` | Master agent prompt: inputs, hard rules, and the four-step workflow with exact commands. |
 | `translate_ssik_artifact.md` | Prompt instructions for translating a `ssik` Python IK solver into `#![no_std]` Rust against `dexhal::math`. |
-| `ur5_dynamics_template.md` | Reference checklist and conventions for wiring symbolic dynamics and Pinocchio parity tests. |
 | `upgrade_ssik_version.md` | Runbook for upgrading the locked `ssik` version in `pyproject.toml` and regenerating arm test data. |
 | `ssik_artifact.py` | Deterministic `ssik` artifact builder / inspector: `build` (URDF $\rightarrow$ `<arm>_ik.py`), `inspect` (DOF, `MAX_SOLUTIONS`, joints, limits, solver family + reference arm), and the artifact $\rightarrow$ `KinematicChain` mapping. |
 | `scaffold.py` | Deterministic scaffolder: vendor crate skeleton, arm `mod.rs` / `driver.rs` (with its `PluginDriver` impl) / `manifest.yaml` / `codegen/generate_test_data.py` from `templates/`, the `plugins/<arm>` run-time plugin crate (registered in the workspace), and the always-regenerated `arm.rs` (`ArmModel`). |
