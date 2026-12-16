@@ -160,11 +160,12 @@ impl Plugin {
         Ok(driver)
     }
 
-    /// Create an independent host-side model, e.g. for a planner thread.
-    pub fn create_math(&self) -> Result<LoadedMath, ArmError> {
+    /// Create an independent host-side model, e.g. for a planner thread, from
+    /// the same config blob as the driver.
+    pub fn create_math(&self, config: &[u8]) -> Result<LoadedMath, ArmError> {
         let mut handle = core::ptr::null_mut();
-        // SAFETY: valid out pointer.
-        unsafe { (self.vtable.math_create)(&mut handle).into_result() }?;
+        // SAFETY: valid config slice and out pointer.
+        unsafe { (self.vtable.math_create)(config.as_ptr(), config.len(), &mut handle).into_result() }?;
         if handle.is_null() {
             return Err(ArmError::Fault("driver plugin returned a null model"));
         }
@@ -308,6 +309,11 @@ impl ArmDriver for LoadedDriver {
     fn clear_faults(&mut self) -> Result<(), ArmError> {
         // SAFETY: live handle.
         unsafe { (self.vtable.clear_faults)(self.handle).into_result() }
+    }
+
+    fn tare_wrench_native(&mut self) -> Result<(), ArmError> {
+        // SAFETY: live handle.
+        unsafe { (self.vtable.tare_wrench_native)(self.handle).into_result() }
     }
 
     fn handle_vendor_command(
@@ -477,6 +483,13 @@ impl ArmMath for LoadedMath {
         let f = self.vtable.math_apply_payload;
         // SAFETY: live handle and valid pointers.
         self.model_call(|h| unsafe { f(h, mass_kg, &com, &inertia) })
+    }
+
+    fn tcp_offset(&self) -> [f64; 7] {
+        // SAFETY: live handle and valid pointer.
+        self.query(|h, out| unsafe { (self.vtable.math_tcp_offset)(h, out) })
+            // Only a plugin panic gets here; report no offset, as `dof` reports 0.
+            .unwrap_or([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
     }
 
     fn apply_tcp_offset(&mut self, pose: [f64; 7]) -> Result<(), ModelError> {

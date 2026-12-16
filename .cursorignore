@@ -1,5 +1,5 @@
 # Reduce agent search surface: OEM repos share identical filenames
-# (ik_solver.rs, arm.rs, generated_kinematics.rs, ...). Focus on UR.
+# (ik_solver.rs, arm.rs, generated_dynamics.rs, ...). Focus on UR.
 repos/dexforge-agilex/
 repos/dexforge-flexiv/
 repos/dexforge-franka/

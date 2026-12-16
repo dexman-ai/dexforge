@@ -7,7 +7,7 @@
 use dexhal::math::single;
 use dexhal::math::{ArmModel, ChainJoint, IkKind, JointLimit, KinematicChain, Pose, TolerancePolicy};
 
-use super::{generated_dynamics, generated_kinematics, ik_solver};
+use super::{generated_dynamics, ik_solver};
 
 /// Actuated joints, base → flange.
 pub const DOF: usize = 7;
@@ -81,13 +81,13 @@ impl ArmModel<DOF, MAX_SOLUTIONS> for Rizon10 {
 
     #[inline]
     fn flange_fk(q: &[f64; DOF]) -> Pose {
-        let t = generated_kinematics::fk(q);
+        let t = generated_dynamics::fk(q);
         Pose::from_fn(|r, c| t[r][c])
     }
 
     #[inline]
     fn flange_jacobian(q: &[f64; DOF]) -> [[f64; DOF]; 6] {
-        generated_kinematics::jacobian(q)
+        generated_dynamics::jacobian(q)
     }
 
     #[inline]

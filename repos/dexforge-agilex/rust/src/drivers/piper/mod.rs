@@ -7,7 +7,6 @@
 pub mod arm;
 pub mod driver;
 pub mod generated_dynamics;
-pub mod generated_kinematics;
 pub mod ik_solver;
 pub mod consts;
 pub mod pq;
@@ -16,4 +15,12 @@ pub use arm::{Piper, DOF, MAX_SOLUTIONS};
 pub use driver::{PiperDriver, MANIFEST};
 
 #[cfg(test)]
-mod dynamics_parity;
+mod dynamics_parity {
+    #[test]
+    fn matches_pinocchio_gravity_mass_coriolis_and_inverse_dynamics() {
+        crate::datasets::check_dynamics::<super::Piper, { super::DOF }, { super::MAX_SOLUTIONS }>(
+            include_bytes!("dynamics_test_data.bin"),
+            &crate::datasets::DEFAULT_GRAVITY,
+        );
+    }
+}

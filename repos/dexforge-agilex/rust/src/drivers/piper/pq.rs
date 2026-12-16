@@ -5,6 +5,13 @@
 //! The body is machine-generated (sympy `cse`) and is reproduced here without
 //! manual edits so the floating-point accumulation order matches the Python
 //! reference bit-for-bit. Regenerate with `codegen/generate_code.py`.
+//!
+//! Unlike the Rizon builders, rounding residue (literals such as `5.3e-23`)
+//! is deliberately not snapped to zero. The reference test requires the exact
+//! solution set, and snapping moves the eigenvalues of a near-double root:
+//! at dataset case 351 the raw roots of such a pair close to 3.4e-6 and
+//! 2.4e-6 with the reference's rounding, and to 6.4e-6 and 1.3e-5 once
+//! snapped. The second is past the 1e-5 acceptance, so a solution is lost.
 
 // Do not edit by hand. See codegen/generate_code.py.
 #[allow(clippy::all)]

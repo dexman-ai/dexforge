@@ -1,0 +1,17 @@
+[package]
+name = "dexforge-flexiv-rizon10-plugin"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "dexhal plugin: Flexiv Rizon10"
+license = "BSD-3-Clause"
+publish = false
+
+[lib]
+name = "dexforge_flexiv_rizon10"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+dexforge-flexiv-core = { path = "../../rust", features = ["plugin"] }
+dexhal-plugin = { path = "../../../../dexhal/plugin" }

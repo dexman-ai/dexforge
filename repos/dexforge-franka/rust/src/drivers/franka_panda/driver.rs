@@ -72,6 +72,20 @@ impl ArmDriver for FrankaPandaDriver {
     }
 }
 
+/// Run-time loading: `plugins/franka_panda` exports this driver from a `cdylib`
+/// (`dexhal_plugin::export_plugin!`). The driver takes no configuration yet,
+/// so the config blob is ignored.
+#[cfg(feature = "plugin")]
+impl dexhal_plugin::PluginDriver for FrankaPandaDriver {
+    fn create(_config: &[u8], _clock: dexhal::math::HostClock) -> Result<Self, ArmError> {
+        Self::new().map_err(|_| ArmError::Fault("franka_panda manifest is invalid"))
+    }
+
+    fn create_math(_config: &[u8]) -> Result<std::boxed::Box<dyn ArmMath>, ArmError> {
+        Ok(std::boxed::Box::new(Arm::<FrankaPanda, DOF, MAX_SOLUTIONS>::new()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

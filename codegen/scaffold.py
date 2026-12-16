@@ -9,9 +9,12 @@ Given ``--oem``, ``--arm``, the URDF and its base / flange links this:
 * creates the vendor crate skeleton when missing (``Cargo.toml``,
   ``README.md``, ``rust/Cargo.toml`` linking ``dexhal``, ``rust/src/lib.rs``,
   ``rust/src/drivers/mod.rs``) and registers the arm in it;
-* writes the arm's ``mod.rs``, ``driver.rs`` stub, ``manifest.yaml`` draft and
+* writes the arm's ``mod.rs``, ``driver.rs`` stub (with its
+  ``dexhal_plugin::PluginDriver`` impl), ``manifest.yaml`` draft and
   ``codegen/generate_test_data.py`` from ``codegen/templates/`` (only when
   missing, or with ``--force``);
+* writes the ``plugins/<arm>`` ``cdylib`` crate that exports the driver for
+  run-time loading and adds it to the vendor workspace members;
 * always regenerates ``arm.rs``: the ``dexhal::math::ArmModel`` implementation
   (``NAME``, ``JOINT_LIMITS``, ``HAS_DYNAMICS``, every ``flange_*`` hook) plus
   the nominal ``KinematicChain`` constants.
@@ -59,7 +62,15 @@ from ssik_artifact import (  # noqa: E402
     nominal_chain,
 )
 
-ARM_OUTPUTS = ("arm.rs", "mod.rs", "driver.rs", "manifest.yaml", "generate_test_data.py", "rust/tests/perf.rs")
+ARM_OUTPUTS = (
+    "arm.rs",
+    "mod.rs",
+    "driver.rs",
+    "manifest.yaml",
+    "generate_test_data.py",
+    "rust/tests/perf.rs",
+    "plugin",
+)
 VENDOR_OUTPUTS = ("Cargo.toml", "README.md", "rust/Cargo.toml", "rust/src/lib.rs", "rust/src/drivers/mod.rs")
 
 _PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")
@@ -202,9 +213,8 @@ def generate_arm_rs(info: ArtifactInfo, artifact: Path, has_dynamics: bool) -> s
         )
 
     dynamics_impl = ""
-    modules = ["generated_kinematics", "ik_solver"]
+    modules = ["generated_dynamics", "ik_solver"]
     if has_dynamics:
-        modules.insert(0, "generated_dynamics")
         dynamics_impl = """
     #[inline]
     fn flange_gravity(q: &[f64; DOF], gravity: &[f64; 3]) -> [f64; DOF] {
@@ -282,6 +292,11 @@ class Layout:
     def urdf(self) -> Path:
         return self.driver_dir / f"{self.arm}.urdf"
 
+    @property
+    def plugin_dir(self) -> Path:
+        """``plugins/<arm>``: the ``cdylib`` exporting the driver through ``dexhal-plugin``."""
+        return self.vendor_dir / "plugins" / self.arm
+
 
 def _manifest_path(crate_dir: Path, arm: str) -> Path:
     """``rust/manifest.yaml``, or ``rust/manifest_<arm>.yaml`` when another arm owns it."""
@@ -347,6 +362,22 @@ def _append_line(path: Path, line: str, written: List[Path]) -> None:
     if not text.endswith("\n"):
         text += "\n"
     _write(path, text + line + "\n", written)
+
+
+_MEMBERS = re.compile(r"^(members\s*=\s*\[)(.*?)(\])", re.S | re.M)
+
+
+def _add_workspace_member(path: Path, member: str, written: List[Path]) -> None:
+    """Add *member* to the ``[workspace] members`` list of the vendor ``Cargo.toml``."""
+    text = path.read_text(encoding="utf-8")
+    m = _MEMBERS.search(text)
+    if m is None:
+        raise ValueError(f"{path}: no `members = [...]` list to register {member!r} in")
+    if f'"{member}"' in m.group(2):
+        return
+    body = m.group(2).rstrip()
+    sep = "" if not body.strip() else (" " if body.endswith(",") else ", ")
+    _write(path, text[: m.start(2)] + body + sep + f'"{member}"' + text[m.end(2) :], written)
 
 
 def _write_perf_test(path: Path, values: Dict[str, object], written: List[Path]) -> None:
@@ -428,6 +459,7 @@ def scaffold(
         "max_solutions": info.max_solutions,
         "family_title": info.family_title,
         "reference_driver_dir": info.reference_driver_dir,
+        "reference_codegen_dir": info.reference_codegen_dir,
         "dexhal_path": _rel_any(dexhal_dir, layout.crate_dir)
         if _is_below(layout.crate_dir, repo_root)
         else dexhal_dir.resolve().as_posix(),
@@ -443,11 +475,28 @@ def scaffold(
         "baked_mods": "".join(f"pub mod {Path(f).stem};\n" for f in info.baked_files)
         if info.generate_code
         else "",
-        "dynamics_parity": "\n#[cfg(test)]\nmod dynamics_parity;\n" if has_dynamics else "",
+        "dynamics_parity": (
+            "\n#[cfg(test)]\nmod dynamics_parity {\n"
+            "    #[test]\n"
+            "    fn matches_pinocchio_gravity_mass_coriolis_and_inverse_dynamics() {\n"
+            f"        crate::datasets::check_dynamics::<super::{name}, {{ super::DOF }}, {{ super::MAX_SOLUTIONS }}>(\n"
+            '            include_bytes!("dynamics_test_data.bin"),\n'
+            "            &crate::datasets::DEFAULT_GRAVITY,\n"
+            "        );\n"
+            "    }\n"
+            "}\n"
+        )
+        if has_dynamics
+        else "",
         "n_cases": n_cases,
         "script_path": _rel(layout.codegen_dir / "generate_test_data.py", repo_root),
         "crate_ident": f"dexforge_{oem.replace('-', '_')}_core",
         "perf_harness": _rel_any(dexhal_dir / "perf" / "arm_timing.rs", layout.crate_dir / "tests"),
+        "datasets_path": _rel_any(dexhal_dir / "conformance" / "datasets.rs", layout.crate_dir / "src"),
+        "arm_package": arm.replace("_", "-"),
+        "dexhal_plugin_path_from_plugin": _rel_any(dexhal_dir / "plugin", layout.plugin_dir)
+        if _is_below(layout.plugin_dir, repo_root)
+        else (dexhal_dir / "plugin").resolve().as_posix(),
     }
 
     def emit(key: str, path: Path, text_fn, always: bool = False) -> None:
@@ -490,6 +539,12 @@ def scaffold(
         lambda: render_template("arm/codegen/generate_test_data.py.tmpl", values),
     )
 
+    # Run-time plugin: `plugins/<arm>` cdylib, registered in the vendor workspace.
+    emit("plugin", layout.plugin_dir / "Cargo.toml", lambda: render_template("plugin/Cargo.toml.tmpl", values))
+    emit("plugin", layout.plugin_dir / "src" / "lib.rs", lambda: render_template("plugin/src/lib.rs.tmpl", values))
+    if "plugin" in wanted and (layout.vendor_dir / "Cargo.toml").is_file():
+        _add_workspace_member(layout.vendor_dir / "Cargo.toml", f"plugins/{arm}", written)
+
     return ScaffoldResult(layout=layout, info=info, has_dynamics=has_dynamics, written=written, skipped=skipped)
 
 
@@ -518,7 +573,7 @@ def _next_steps(res: ScaffoldResult, repo_root: Path) -> str:
     ]
     if info.generate_code:
         steps.append(
-            f"Adapt {ref}/codegen/generate_code.py into {d}/codegen/generate_code.py "
+            f"Adapt {info.reference_codegen_dir}/generate_code.py into {d}/codegen/generate_code.py "
             f"(writes {', '.join(info.baked_files)}) and run it."
         )
     if info.note:
@@ -540,6 +595,12 @@ def _next_steps(res: ScaffoldResult, repo_root: Path) -> str:
         f"Complete the TODOs in {_rel(lay.manifest, repo_root)} and {d}/driver.rs from the OEM documentation."
     )
     steps.append(f"cargo test --manifest-path {_rel(lay.vendor_dir, repo_root)}/Cargo.toml")
+    steps.append(
+        f"cargo build --release --manifest-path {_rel(lay.vendor_dir, repo_root)}/Cargo.toml "
+        f"-p dexforge-{lay.oem}-{lay.arm.replace('_', '-')}-plugin  "
+        f"(run-time plugin dexforge_{lay.oem.replace('-', '_')}_{lay.arm}; "
+        "rust/Cargo.toml needs the `plugin` feature, see codegen/new_driver.md Step 2)"
+    )
     return "\n".join(f"  {i}. {s}" for i, s in enumerate(steps, 1))
 
 

@@ -20,12 +20,14 @@ Layout:
   driver for one variant
 
 Adding a model: generate `src/drivers/<model>/` with the codegen, add a
-variant (`impl UrVariant for ...`) with its manifest, and a plugin crate. No
-driver code is model-specific.
+variant (`impl UrVariant for ...`) with its manifest and primary-interface
+robot type/subtype, and a plugin crate. No driver code is model-specific.
 
 Plugin config blob: `host=192.168.1.10;power_on=true;timeout_ms=2000`
 (`test_injection=true` enables wrench injection, simulation only;
 `control_freq_hz=100` overrides the manifest's kernel rate).
+Connecting requires the primary interface (port 30001) to report a robot
+type and subtype matching the plugin, even without a saved calibration.
 
 Control modes (spec D1, D2):
 - **Dense mode** (`control_freq_hz` = `ur.controller_freq_hz`, 500 Hz): the

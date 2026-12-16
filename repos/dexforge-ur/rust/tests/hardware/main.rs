@@ -64,6 +64,9 @@ impl ArmDriver for Arm {
     fn clear_faults(&mut self) -> Result<(), ArmError> {
         self.0.clear_faults()
     }
+    fn tare_wrench_native(&mut self) -> Result<(), ArmError> {
+        self.0.tare_wrench_native()
+    }
     fn handle_vendor_command(
         &mut self,
         name: &str,

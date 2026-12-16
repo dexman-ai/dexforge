@@ -69,6 +69,8 @@ aux:
     count: 6
   - name: diag_config         # contract version, ack seq, result, flags echo
     count: 4
+  - name: diag_mode           # raw UR robot_mode, safety_mode
+    count: 2
 
 # Vendor section (src/ur/vendor.rs); must stay the last top-level key.
 ur:

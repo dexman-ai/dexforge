@@ -3,7 +3,8 @@
 You are a coding agent producing (or extending) the vendor crate
 `repos/dexforge-<oem>/` for one arm `<arm>`. Work autonomously with your own
 file and shell tools; run every command from the repository root. You are done
-only when `cargo test --manifest-path repos/dexforge-<oem>/Cargo.toml` passes.
+only when `cargo test --manifest-path repos/dexforge-<oem>/Cargo.toml` passes
+and the arm's run-time plugin `plugins/<arm>` builds (Step 2, Step 4).
 
 Read first: [`README.md`](README.md) (architecture and target layout),
 [`dexhal/README.md`](../dexhal/README.md) (driver contract),
@@ -53,7 +54,7 @@ Ask for any missing input rather than inventing hardware facts. Never edit
   `kinematics`, `postprocess`, `tolerances`, LM refinement). Never reimplement
   subproblem solvers, root finders, refinement, joint wrapping or seed sorting.
 - No finite-difference Jacobians anywhere in `ik_solver.rs` (refinement, DLS,
-  or helpers). Use the arm's `generated_kinematics::jacobian` with
+  or helpers). Use the arm's `generated_dynamics::jacobian` with
   `kinematics::residual_columns` and `lm_refine_masked_analytic` /
   `dls_ik`. See `translate_ssik_artifact.md` section 2.
 - Do not hand-edit generated files: `arm.rs`, `generated_*.rs`, `test_data.*`,
@@ -104,6 +105,29 @@ and `nominal_chain()`. Existing files are kept unless `--force`; use
 `--only arm.rs` after changing the URDF or artifact. Follow the printed
 "next steps".
 
+It also writes the arm's **run-time plugin** `plugins/<arm>/` (`Cargo.toml` +
+`src/lib.rs`): a `cdylib` named `dexforge_<oem>_<arm>` (package
+`dexforge-<oem>-<arm>-plugin`, `_` → `-`) that calls
+`dexhal_plugin::export_plugin!(<Arm>Driver)`. The scaffold adds `"plugins/<arm>"` to the
+vendor workspace `members`. The matching `impl dexhal_plugin::PluginDriver for <Arm>Driver`
+is in the scaffolded `driver.rs`, behind `#[cfg(feature = "plugin")]`. Hosts such as dexzero
+load arms only this way: they have no compile-time dependency on any OEM crate. An arm without
+a plugin can't be used, even in simulation. The scaffold only creates the vendor
+`rust/Cargo.toml` when it is missing. If an existing vendor crate has no `plugin` feature, add
+it by hand, as every in-repo vendor crate has:
+
+```toml
+[features]
+plugin = ["std", "dep:dexhal-plugin"]
+
+[dependencies]
+dexhal-plugin = { path = "../../../dexhal/plugin", optional = true }
+```
+
+Use `--only plugin` to (re)create just the plugin crate for an arm scaffolded before this step
+existed. Then paste the `PluginDriver` impl from
+[`templates/arm/driver.rs.tmpl`](templates/arm/driver.rs.tmpl) into its `driver.rs`.
+
 ## Step 3 — agent translation
 
 1. **`ik_solver.rs`.** Translate `codegen/<arm>_ik.py` following
@@ -124,7 +148,7 @@ and `nominal_chain()`. Existing files are kept unless `--force`; use
 
    Respect joint limits when asked, order nearest-first when `q_seed` is given,
    guard every `acos`/`asin`/`sqrt` domain edge, and include the reference arm's
-   IK tests against `test_data.rs` (`#[cfg(test)] #[path = "test_data.rs"] mod test_data;`).
+   IK tests against `test_data.bin` (`include_bytes!` + `crate::datasets::ik_cases`).
    `solve` is `ik_all`: it returns every solution, never early-exits and never
    locks to the seed (joint-lock arms run the full sweep; the seed only orders
    the result). Reuse the shared post-process (`closed_form::finish6` for 6-DOF
@@ -160,7 +184,11 @@ and `nominal_chain()`. Existing files are kept unless `--force`; use
    driver): reject wrong buffer lengths with `ArmError`, fill `CoreState` via
    the zero-copy views, honour `manifest().control_modes`, and keep sockets /
    SDK calls behind `feature = "std"`, with any FFI in the wrapper crate (see
-   Hard rules).
+   Hard rules). Keep the scaffolded `PluginDriver` impl. If the driver gains a
+   constructor argument (host, options), parse it from the `create(config, clock)` blob and
+   keep the `clock` for deadlines; see `repos/dexforge-ur/rust/src/ur/plugin.rs`.
+   `create_math` must keep working without hardware, because simulation uses only the
+   manifest and the model.
 
 ## Step 4 — generate and verify
 
@@ -173,12 +201,44 @@ python $D/codegen/generate_test_data.py
 python codegen/generate_dynamics_test_data.py --urdf $D/<arm>.urdf --base <base> --ee <ee> \
     --output-dir $D --arm <arm> --samples 1000 --seed 0  # only when HAS_DYNAMICS
 cargo test --manifest-path repos/dexforge-<oem>/Cargo.toml
+cargo build --release --manifest-path repos/dexforge-<oem>/Cargo.toml --workspace  # plugins/<arm> cdylib
 ```
 
-`generate_dynamics.py` writes `generated_dynamics.rs` and the
-`generated_kinematics.rs` re-export. Without `<inertial>` data the scaffold sets
+The last command produces `repos/dexforge-<oem>/target/release/dexforge_<oem>_<arm>.{dll,so,dylib}`.
+To check that it loads and simulates in dexzero, run dexzero's
+`kernel/tests/horizon_bench.rs` with `DEXZERO_PLUGIN_PATH=<that dir>` and
+`DEXZERO_BENCH_PLUGINS=dexforge_<oem>_<arm>` (`cargo test --release -p dexzero-kernel
+--test horizon_bench -- --ignored --nocapture`).
+
+`generate_dynamics.py` writes `generated_dynamics.rs` (FK, Jacobian and,
+with a URDF, the dynamics). Without `<inertial>` data the scaffold sets
 `HAS_DYNAMICS = false`: still run `generate_dynamics.py` (FK/Jacobian), skip the
 Pinocchio step.
+
+What the generator emits, so you can read a failure:
+
+- `fk` and `jacobian` come from the ssik artifact. `gravity`, `mass_matrix` and
+  `coriolis` come from the URDF `<inertial>` blocks on the `<base>` → `<ee>`
+  chain; links joined by fixed joints are merged into the moving link they
+  ride on.
+- `gravity` and `mass_matrix` are `sympy.cse()` closed forms. `coriolis` is a
+  recursive Newton-Euler pass written out as a straight-line program (a few
+  hundred `let` lines, no branches or loops). It needs no per-arm tuning and
+  takes seconds to generate for a 7-DOF arm. Do not replace it with a
+  hand-written version or a Christoffel-symbol expansion.
+- `inverse_dynamics` is `M qdd + coriolis + gravity` from those three.
+
+The URDF feeds `arm.rs`, `generated_dynamics.rs` and the Pinocchio dataset.
+After any URDF edit, including a change to the number of digits in an `rpy`
+or `xyz` value, rerun `scaffold.py --only arm.rs` and every Step 4 generator
+together; if the edit touches joint origins or axes, rebuild the ssik artifact
+first (Step 1). The `dynamics_parity` test in the arm's `mod.rs` compares against Pinocchio at `1e-9`;
+outputs from the same URDF agree to about `1e-13`. A parity error between
+`1e-9` and `1e-6` means the generated dynamics and the dataset came from
+different URDF revisions (rounding `pi/2` to eight digits is enough), so
+regenerate both. A larger error is usually a joint order, gravity sign or
+base/ee mismatch; see the conventions at the top of
+`generate_dynamics_test_data.py`.
 
 Iterate on compile errors, FK/IK tolerance failures and dynamics-parity failures
 by fixing `ik_solver.rs`, `driver.rs`, `manifest.yaml` or the generator inputs

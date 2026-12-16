@@ -62,8 +62,7 @@ use super::pq;
 extern crate std;
 
 #[cfg(test)]
-#[path = "test_data.rs"]
-mod test_data;
+static TEST_DATA: &[u8] = include_bytes!("test_data.bin");
 
 /// Degrees of freedom of the Piper.
 pub const DOF: usize = 6;
@@ -310,9 +309,9 @@ fn spatial_bypass(
 /// pose of `link6` in `base_link`.
 ///
 /// Delegates to the SymPy-generated, branch-free symbolic FK in
-/// [`super::generated_kinematics::fk`] (regenerate with `codegen/generate_dynamics.py`).
+/// [`super::generated_dynamics::fk`] (regenerate with `codegen/generate_dynamics.py`).
 pub fn fk(q: &[f64; 6]) -> SMatrix<f64, 4, 4> {
-    let acc = super::generated_kinematics::fk(q);
+    let acc = super::generated_dynamics::fk(q);
     SMatrix::<f64, 4, 4>::from_fn(|i, j| acc[i][j])
 }
 
@@ -415,8 +414,8 @@ mod tests {
 
     #[test]
     fn matches_ssik_reference_dataset() {
-        assert!(!test_data::ssik_version().is_empty());
-        let cases = test_data::cases();
+        assert!(!crate::datasets::ssik_version(TEST_DATA).is_empty());
+        let cases = crate::datasets::ik_cases::<6>(TEST_DATA);
         let mut total_expected = 0usize;
         let mut strict_cases = 0usize;
         let mut singular_cases = 0usize;
@@ -498,7 +497,7 @@ mod tests {
         // path is covered: every root it returns must close the original,
         // unperturbed target pose in Cartesian space.
         let mut covered = 0usize;
-        for (tf_arr, _expected, _singular) in test_data::cases().iter().take(16) {
+        for (tf_arr, _expected, _singular) in crate::datasets::ik_cases::<6>(TEST_DATA).iter().take(16) {
             let tf = tf_from_row_major(tf_arr);
             let mut out = [[0.0f64; 6]; 16];
             let n = spatial_bypass(&tf, TolerancePolicy::DEFAULT, &mut out);
@@ -528,7 +527,7 @@ mod tests {
 
     #[test]
     fn max_solutions_cap() {
-        let (tf_arr, _, _) = &test_data::cases()[0];
+        let (tf_arr, _, _) = &crate::datasets::ik_cases::<6>(TEST_DATA)[0];
         let tf = tf_from_row_major(tf_arr);
         let all_sols = solve(&tf, None, None, false, false, TolerancePolicy::DEFAULT, 15);
         let n_all: usize = all_sols.iter().flatten().count();
@@ -541,7 +540,7 @@ mod tests {
 
     #[test]
     fn q_seed_sorts_nearest_first() {
-        let (tf_arr, _, _) = &test_data::cases()[0];
+        let (tf_arr, _, _) = &crate::datasets::ik_cases::<6>(TEST_DATA)[0];
         let tf = tf_from_row_major(tf_arr);
         let zero = [0.0f64; 6];
         let sols = solve(&tf, None, Some(&zero), false, false, TolerancePolicy::DEFAULT, 15);

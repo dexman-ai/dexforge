@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Shared binary format and Rust loader generator for ssik IK reference data.
+"""Shared binary format for ssik IK reference data.
 
-Each arm's reference dataset lives in ``test_data.bin`` alongside a thin
-``#[cfg(test)]`` Rust loader ``test_data.rs`` in the arm's driver directory
-(``repos/dexforge-<oem>/rust/src/drivers/<arm>/``).
+Each arm's reference dataset lives in ``test_data.bin`` in the arm's driver
+directory (``repos/dexforge-<oem>/rust/src/drivers/<arm>/``). Rust tests read
+it with ``include_bytes!`` through the shared ``dexhal/conformance/datasets.rs``
+(``ssik_version``, ``ik_cases``), which every OEM crate includes once as
+``crate::datasets``.
 
 Binary layout of ``test_data.bin`` (all integers and floats little-endian):
   - ``magic``: 4 bytes ``b"DXIK"``
@@ -30,7 +32,7 @@ import struct
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Iterable, List, Optional, Sequence
 
 import numpy as np
 
@@ -61,11 +63,15 @@ def resolve_arm_driver_dir(repo_root: Path, arm: str) -> Optional[Path]:
 
 
 def list_known_arms(repo_root: Path) -> List[str]:
-    """Return arm directory names discovered under OEM driver trees."""
+    """Return the arm directories under the OEM driver trees: those holding an ``arm.rs``.
+
+    Other directories next to them (shared generators such as ``rizon_codegen``)
+    are not arms and have no reference dataset.
+    """
     arms: List[str] = []
     for drivers_root in iter_oem_driver_roots(repo_root):
         for child in sorted(drivers_root.iterdir()):
-            if child.is_dir() and not child.name.startswith("."):
+            if (child / "arm.rs").is_file():
                 arms.append(child.name)
     return sorted(set(arms))
 
@@ -234,147 +240,19 @@ def load_arm_test_data(arm: str, repo_root: Optional[Path] = None) -> IKDataset:
     return unpack_ik_test_data(bin_path.read_bytes())
 
 
-def emit_ik_test_data_rs(
-    arm: str,
-    dof: int,
-    n_cases: int,
-    has_singular_tuple: bool,
-    bin_filename: str = "test_data.bin",
-) -> str:
-    """Emit the ``#[cfg(test)]`` Rust loader module ``test_data.rs``."""
-    if has_singular_tuple:
-        tuple_type = f"([f64; 16], Vec<[f64; {dof}]>, bool)"
-        tuple_expr = "(c.tf, c.solutions, c.singular)"
-    else:
-        tuple_type = f"([f64; 16], Vec<[f64; {dof}]>)"
-        tuple_expr = "(c.tf, c.solutions)"
-
-    return f"""\
-//! Auto-generated ssik IK reference dataset loader for `{arm}`.
-//!
-//! Reads the binary dataset `{bin_filename}`.
-//! Do not edit by hand; regenerate with `codegen/generate_test_data.py`.
-
-#![allow(dead_code, clippy::all)]
-
-extern crate std;
-use std::vec::Vec;
-
-/// Degrees of freedom for `{arm}`.
-pub const DOF: usize = {dof};
-
-/// Number of reference cases stored in `{bin_filename}`.
-pub const N_CASES: usize = {n_cases};
-
-/// Raw binary reference dataset (`DXIK` format v1).
-pub static RAW: &[u8] = include_bytes!("{bin_filename}");
-
-/// A decoded reference case from `{bin_filename}`.
-#[derive(Clone, Debug)]
-pub struct Case {{
-    pub q_fk: [f64; DOF],
-    pub tf: [f64; 16],
-    pub solutions: Vec<[f64; DOF]>,
-    pub singular: bool,
-}}
-
-#[inline]
-fn read_u32(bytes: &[u8], offset: &mut usize) -> u32 {{
-    let mut buf = [0u8; 4];
-    buf.copy_from_slice(&bytes[*offset..*offset + 4]);
-    *offset += 4;
-    u32::from_le_bytes(buf)
-}}
-
-#[inline]
-fn read_f64(bytes: &[u8], offset: &mut usize) -> f64 {{
-    let mut buf = [0u8; 8];
-    buf.copy_from_slice(&bytes[*offset..*offset + 8]);
-    *offset += 8;
-    f64::from_le_bytes(buf)
-}}
-
-/// Return the `ssik` version string recorded in `{bin_filename}`.
-pub fn ssik_version() -> &'static str {{
-    assert!(RAW.len() >= 12 && &RAW[0..4] == b"DXIK", "invalid test_data.bin header");
-    let mut offset = 4usize;
-    let fmt_ver = read_u32(RAW, &mut offset);
-    assert_eq!(fmt_ver, 1, "unsupported test_data.bin format version");
-    let ver_len = read_u32(RAW, &mut offset) as usize;
-    core::str::from_utf8(&RAW[offset..offset + ver_len])
-        .expect("invalid UTF-8 ssik_version in test_data.bin")
-}}
-
-/// Decode all [`N_CASES`] reference cases from [`RAW`].
-pub fn load_cases() -> Vec<Case> {{
-    assert!(RAW.len() >= 12 && &RAW[0..4] == b"DXIK", "invalid test_data.bin header");
-    let mut offset = 4usize;
-    let fmt_ver = read_u32(RAW, &mut offset);
-    assert_eq!(fmt_ver, 1, "unsupported test_data.bin format version");
-    let ver_len = read_u32(RAW, &mut offset) as usize;
-    offset += ver_len;
-
-    let dof = read_u32(RAW, &mut offset) as usize;
-    let n_cases = read_u32(RAW, &mut offset) as usize;
-    let _allow_refinement = read_u32(RAW, &mut offset);
-    let _refinement_max_iters = read_u32(RAW, &mut offset);
-    assert_eq!(dof, DOF, "test_data.bin DOF mismatch");
-    assert_eq!(n_cases, N_CASES, "test_data.bin N_CASES mismatch");
-
-    let mut out = Vec::with_capacity(n_cases);
-    for _ in 0..n_cases {{
-        let mut q_fk = [0.0f64; DOF];
-        for i in 0..DOF {{
-            q_fk[i] = read_f64(RAW, &mut offset);
-        }}
-        let mut tf = [0.0f64; 16];
-        for i in 0..16 {{
-            tf[i] = read_f64(RAW, &mut offset);
-        }}
-        let singular = read_u32(RAW, &mut offset) != 0;
-        let n_sols = read_u32(RAW, &mut offset) as usize;
-        let mut solutions = Vec::with_capacity(n_sols);
-        for _ in 0..n_sols {{
-            let mut q = [0.0f64; DOF];
-            for i in 0..DOF {{
-                q[i] = read_f64(RAW, &mut offset);
-            }}
-            solutions.push(q);
-        }}
-        out.push(Case {{
-            q_fk,
-            tf,
-            solutions,
-            singular,
-        }});
-    }}
-    assert_eq!(offset, RAW.len(), "test_data.bin length mismatch");
-    out
-}}
-
-/// Convenience accessor returning tuple cases for `ik_solver` tests.
-pub fn cases() -> Vec<{tuple_type}> {{
-    load_cases().into_iter().map(|c| {tuple_expr}).collect()
-}}
-"""
-
-
 def write_ik_test_data(
     driver_dir: Path,
-    arm: str,
     dof: int,
     cases: Sequence[IKCase],
     ssik_version: Optional[str] = None,
-    has_singular_tuple: bool = False,
     allow_refinement: bool = False,
     refinement_max_iters: int = 15,
-) -> Tuple[Path, Path]:
-    """Write ``test_data.bin`` and ``test_data.rs`` into *driver_dir*."""
+) -> Path:
+    """Write ``test_data.bin`` into *driver_dir* and return its path."""
     version = ssik_version or get_installed_ssik_version()
     driver_dir = Path(driver_dir)
     driver_dir.mkdir(parents=True, exist_ok=True)
     bin_path = driver_dir / "test_data.bin"
-    rs_path = driver_dir / "test_data.rs"
 
     blob = pack_ik_test_data(
         ssik_version=version,
@@ -384,15 +262,7 @@ def write_ik_test_data(
         refinement_max_iters=refinement_max_iters,
     )
     bin_path.write_bytes(blob)
-    rs_text = emit_ik_test_data_rs(
-        arm=arm,
-        dof=dof,
-        n_cases=len(cases),
-        has_singular_tuple=has_singular_tuple,
-        bin_filename=bin_path.name,
-    )
-    rs_path.write_text(rs_text, encoding="utf-8")
-    return bin_path, rs_path
+    return bin_path
 
 
 def verify_all_arms_ssik_version(repo_root: Optional[Path] = None) -> List[str]:

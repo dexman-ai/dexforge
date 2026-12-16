@@ -32,8 +32,7 @@ use super::arm::{Ur5, MAX_SOLUTIONS};
 extern crate std;
 
 #[cfg(test)]
-#[path = "test_data.rs"]
-mod test_data;
+static TEST_DATA: &[u8] = include_bytes!("test_data.bin");
 
 /// Degrees of freedom of the UR5.
 pub const DOF: usize = 6;
@@ -44,24 +43,16 @@ pub const BASE_LINK: &str = "base_link";
 /// End-effector link name in the URDF.
 pub const EE_LINK: &str = "ee_link";
 
-/// Geometry literals of `ur5_ik.py`'s `_solve_algebraic`, verbatim.
+/// Geometry literals of `ur5_ik.py`'s `_solve_algebraic`.
 const MODEL: Model = Model {
     d1: 0.1625,
     d4: 0.1333,
     d5: 0.0997,
     d6: 0.0996,
-    neg_p5_y: 0.0996,
     a2: 0.425,
     a3: 0.3922,
-    dinr_c10: 6.09874105975382e-18,
-    dinr_cy: 6.10486429374955e-18,
     q3_r_sq: 0.0277838892250000_f64,
     q3_rhs0: 0.176107365,
-    q3_phi0: -2.08115015714358e-17,
-    q2_c0: 8.16227091631711e-18,
-    q2_c1: 4.99794947572064e-34,
-    q2_c2: 2.40153237312796e-17,
-    q2_c3: 2.60237444818813e-17,
 };
 
 // ---------------------------------------------------------------------------
@@ -145,9 +136,9 @@ pub fn raw_candidates(t: &SMatrix<f64, 4, 4>, policy: TolerancePolicy) -> ([[f64
 /// pose of `ee_link` in `base_link`.
 ///
 /// Delegates to the SymPy-generated, branch-free symbolic FK in
-/// [`generated_kinematics::fk`] (regenerate with `codegen/generate_dynamics.py`).
+/// [`generated_dynamics::fk`] (regenerate with `codegen/generate_dynamics.py`).
 pub fn fk(q: &[f64; 6]) -> SMatrix<f64, 4, 4> {
-    let acc = super::generated_kinematics::fk(q);
+    let acc = super::generated_dynamics::fk(q);
     let mut out = SMatrix::<f64, 4, 4>::zeros();
     for i in 0..4 {
         for j in 0..4 {
@@ -270,11 +261,11 @@ mod tests {
 
     #[test]
     fn matches_ssik_reference_dataset() {
-        assert!(!test_data::ssik_version().is_empty());
+        assert!(!crate::datasets::ssik_version(TEST_DATA).is_empty());
         let tol = 1e-5;
         let mut total_expected = 0usize;
         let mut case_idx = 0usize;
-        for (tf_arr, expected) in &test_data::cases() {
+        for (tf_arr, expected, _) in &crate::datasets::ik_cases::<6>(TEST_DATA) {
             let tf = tf_from_row_major(tf_arr);
             let sols = solve(&tf, None, None, false, false, TolerancePolicy::DEFAULT, 15);
             let got: Vec<[f64; 6]> = sols.iter().flatten().copied().collect();

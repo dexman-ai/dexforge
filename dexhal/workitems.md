@@ -107,16 +107,16 @@ straight to `target_q`.
 19. Done: **Large cancelling DH offsets.** A chain whose `d` terms
     are hundreds of metres and cancel across parallel axes reproduces the
     nominal kinematics to 5e-12; no precision fix was needed.
-    Done: **[driver] UR calibration file handling.** `ur5::calibration` parses
-    the `[mounting]` deltas of `calibration.conf` into a calibrated chain /
-    `CalibrationData`; tested with synthetic files, including large cancelling
-    deltas on nearly parallel axes (no real robot's file was available).
+    Done, then superseded: **[driver] UR calibration file handling.** A
+    `calibration.conf` parser (`ur5::calibration`) was removed unused; the UR
+    plugin installs the controller's calibrated DH table from a saved model
+    file (`model=<path>`, `dexhal_plugin::model_file`).
 
 ## P1 — evidence for the perf promise
 
 20. Postponed: **Benchmarks.** Measure calibrated FK / Jacobian, IK polish and dynamics
     Postponed: against the uncalibrated path; record the numbers in the README.
-21. Postponed: **Embedded build in CI.** Build dexhal for `thumbv7em-none-eabihf`.
+21. Done: **Embedded build in CI.** Build dexhal for `thumbv7em-none-eabihf` (`embedded` job in `.github/workflows/ci.yml`).
 22. Done: **Declare the minimum Rust version** (1.82), or remove the features that
     require it (inline `const` asserts, `Option::is_none_or`).
 
@@ -635,7 +635,7 @@ Each item below originates from the gap analysis in `c:\code\dexzero\workitems.m
       the seed value, then masked DLS from the seed with the lock at the seed
       value (150 iterations). Every stage returns its first accepted solution,
       so 7-DOF `Near` is nearest only by stage order. The servo path
-      (`sim_driver.py`, README examples) uses `Fast`.
+            (README examples) uses `Fast`.
     - **Contract / plugin.** `ArmMath::ik_one(.., kind)` / `ik_all(.., out)`;
       plugin ABI 4 (`math_ik_one` with a `u8` kind code, `math_ik_all`). A
       short `ik_all` buffer receives as many (nearest) solutions as fit.

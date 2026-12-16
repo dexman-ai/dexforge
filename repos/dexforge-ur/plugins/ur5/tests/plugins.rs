@@ -38,7 +38,7 @@ fn every_variant_loads_through_the_plugin_abi() {
             "{stem}"
         );
         assert!(plugin.create_driver(b"bogus").is_err());
-        let math = plugin.create_math().unwrap();
+        let math = plugin.create_math(b"").unwrap();
         drop(math);
 
         // Disconnected: unknown state, writes rejected.

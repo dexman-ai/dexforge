@@ -9,6 +9,12 @@
 #[cfg(feature = "std")]
 extern crate std;
 
+/// Shared readers for the per-arm reference datasets (`test_data.bin`,
+/// `dynamics_test_data.bin`).
+#[cfg(test)]
+#[path = "../../../../dexhal/conformance/datasets.rs"]
+pub(crate) mod datasets;
+
 pub mod so101;
 
 // Per-arm re-exports.

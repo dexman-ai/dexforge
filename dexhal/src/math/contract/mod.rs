@@ -261,8 +261,9 @@ pub trait ArmMath: Send {
         kind: IkKind,
     ) -> Option<[f64; MAX_DOF]>;
 
-    /// Every joint solution reaching `target_pose` ([`Arm::ik_all`]), sorted
-    /// nearest-first to `q_seed` when given. Writes them to the front of `out`
+    /// Every joint solution reaching `target_pose` ([`Arm::ik_all`]); with
+    /// `q_seed`, each joint on the seed's 2π turn when the limits allow and
+    /// least joint travel from the seed first. Writes them to the front of `out`
     /// and returns how many were written (0 if unreachable). A buffer shorter
     /// than the solution count receives the nearest `out.len()` solutions
     /// (size it to the arm's maximum, `MAX`, to receive all of them).
@@ -305,6 +306,9 @@ pub trait ArmMath: Send {
         com: [f64; 3],
         inertia: [f64; 9],
     ) -> Result<(), ModelError>;
+
+    /// The flange → TCP transform in use.
+    fn tcp_offset(&self) -> [f64; 7];
 
     /// Set the flange → TCP transform.
     fn apply_tcp_offset(&mut self, pose: [f64; 7]) -> Result<(), ModelError>;
@@ -485,6 +489,10 @@ impl<A: ArmModel<DOF, MAX>, const DOF: usize, const MAX: usize> ArmMath for Arm<
         inertia: [f64; 9],
     ) -> Result<(), ModelError> {
         self.set_payload(Payload::from_contract(mass_kg, com, inertia)?)
+    }
+
+    fn tcp_offset(&self) -> [f64; 7] {
+        pose_to_xyz_quat(self.tcp())
     }
 
     fn apply_tcp_offset(&mut self, pose: [f64; 7]) -> Result<(), ModelError> {
@@ -696,6 +704,14 @@ pub trait ArmDriver: Send {
     /// Re-enable after a protective stop or fault (the arm ends enabled, as
     /// after [`connect`](Self::connect)).
     fn clear_faults(&mut self) -> Result<(), ArmError> {
+        Err(ArmError::NotSupported)
+    }
+
+    /// Zero the force/torque sensor in the robot controller, if it has one,
+    /// at standstill. The controller's own uses of the wrench (native
+    /// admittance, native reflexes) then read zero here too; the host's bias
+    /// alone would leave them with the offset. `NotSupported`: the host tares.
+    fn tare_wrench_native(&mut self) -> Result<(), ArmError> {
         Err(ArmError::NotSupported)
     }
 

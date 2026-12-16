@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import re
 import sys
 from pathlib import Path
@@ -18,7 +19,9 @@ sys.path.insert(0, str(_CODEGEN))
 import scaffold as S  # noqa: E402
 
 UR5_URDF = _REPO / "repos" / "dexforge-ur" / "rust" / "src" / "drivers" / "ur5" / "ur5.urdf"
-UR5_ARTIFACT = Path(ssik.__file__).resolve().parent / "prebuilt" / "universal_robots" / "ur5_ik.py"
+# Resolved by import, as `ssik_artifact.load_artifact` does: when ssik moves its
+# prebuilt artifacts this fails at collection instead of skipping the tests.
+UR5_ARTIFACT = Path(importlib.import_module("ssik.prebuilt.ur5_ik").__file__).resolve()
 
 
 def test_render_requires_every_placeholder():
@@ -83,8 +86,6 @@ def test_struct_name():
 
 @pytest.fixture(scope="module")
 def ur5_scaffold(tmp_path_factory):
-    if not UR5_URDF.is_file() or not UR5_ARTIFACT.is_file():
-        pytest.skip("ur5 URDF / ssik prebuilt not available")
     repos = tmp_path_factory.mktemp("repos")
     res = S.scaffold("ur", "ur5", UR5_URDF, "base_link", "ee_link", artifact=UR5_ARTIFACT, repos_dir=repos)
     return res
@@ -105,6 +106,8 @@ def test_scaffold_writes_the_crate_layout(ur5_scaffold):
         lay.driver_dir / "ur5.urdf",
         lay.codegen_dir / "ur5_ik.py",
         lay.codegen_dir / "generate_test_data.py",
+        lay.plugin_dir / "Cargo.toml",
+        lay.plugin_dir / "src" / "lib.rs",
     ]
     for path in expected:
         assert path.is_file(), path
@@ -124,7 +127,7 @@ def test_scaffold_arm_rs_implements_arm_model(ur5_scaffold):
     for hook in ("flange_fk", "flange_jacobian", "flange_all", "flange_one", "flange_gravity",
                  "flange_mass_matrix", "flange_coriolis", "flange_inverse_dynamics"):
         assert f"fn {hook}(" in arm
-    assert "use super::{generated_dynamics, generated_kinematics, ik_solver};" in arm
+    assert "use super::{generated_dynamics, ik_solver};" in arm
     assert "single::six_dof_one::<Self, MAX_SOLUTIONS>(" in arm
     assert "seven_dof_one" not in arm
     assert len(re.findall(r"^        Some\(\(", arm, re.M)) == 6
@@ -137,9 +140,48 @@ def test_scaffold_registers_the_arm(ur5_scaffold):
         encoding="utf-8"
     )
     mod_rs = (lay.driver_dir / "mod.rs").read_text(encoding="utf-8")
-    assert "mod dynamics_parity;" in mod_rs
+    assert "mod dynamics_parity {" in mod_rs
+    assert "crate::datasets::check_dynamics::<super::Ur5, { super::DOF }, { super::MAX_SOLUTIONS }>(" in mod_rs
+    lib = (lay.crate_dir / "src" / "lib.rs").read_text(encoding="utf-8")
+    target = re.search(r'#\[path = "([^"]+)"\]\npub\(crate\) mod datasets;', lib).group(1)
+    assert (lay.crate_dir / "src" / target).resolve() == (_REPO / "dexhal" / "conformance" / "datasets.rs").resolve()
     driver = (lay.driver_dir / "driver.rs").read_text(encoding="utf-8")
     assert 'include_str!("../../../manifest.yaml")' in driver
+
+
+def test_scaffold_writes_the_plugin(ur5_scaffold):
+    lay = ur5_scaffold.layout
+    workspace = (lay.vendor_dir / "Cargo.toml").read_text(encoding="utf-8")
+    assert 'members = ["rust", "plugins/ur5"]' in workspace
+    core = (lay.crate_dir / "Cargo.toml").read_text(encoding="utf-8")
+    assert 'plugin = ["std", "dep:dexhal-plugin"]' in core
+    plugin = (lay.plugin_dir / "Cargo.toml").read_text(encoding="utf-8")
+    assert 'name = "dexforge-ur-ur5-plugin"' in plugin
+    assert 'name = "dexforge_ur_ur5"' in plugin
+    assert 'crate-type = ["rlib", "cdylib"]' in plugin
+    assert 'dexforge-ur-core = { path = "../../rust", features = ["plugin"] }' in plugin
+    dep = re.search(r'dexhal-plugin = \{ path = "([^"]+)" \}', plugin).group(1)
+    assert (lay.plugin_dir / dep).resolve() == (_REPO / "dexhal" / "plugin").resolve()
+    lib = (lay.plugin_dir / "src" / "lib.rs").read_text(encoding="utf-8")
+    assert "pub type Driver = dexforge_ur_core::Ur5Driver;" in lib
+    assert "dexhal_plugin::export_plugin!(Driver);" in lib
+    driver = (lay.driver_dir / "driver.rs").read_text(encoding="utf-8")
+    assert '#[cfg(feature = "plugin")]\nimpl dexhal_plugin::PluginDriver for Ur5Driver {' in driver
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ('[workspace]\nmembers = ["rust"]\n', '[workspace]\nmembers = ["rust", "plugins/a"]\n'),
+        ('[workspace]\nmembers = ["rust", "plugins/a"]\n', '[workspace]\nmembers = ["rust", "plugins/a"]\n'),
+        ('[workspace]\nmembers = [\n    "rust",\n]\n', '[workspace]\nmembers = [\n    "rust", "plugins/a"]\n'),
+    ],
+)
+def test_add_workspace_member(tmp_path, before, after):
+    path = tmp_path / "Cargo.toml"
+    path.write_text(before, encoding="utf-8")
+    S._add_workspace_member(path, "plugins/a", [])
+    assert path.read_text(encoding="utf-8") == after
 
 
 def test_scaffold_manifest_draft(ur5_scaffold):
@@ -197,7 +239,5 @@ def test_perf_test_appends_each_arm_once(tmp_path):
 
 
 def test_scaffold_rejects_mismatched_links(tmp_path):
-    if not UR5_URDF.is_file() or not UR5_ARTIFACT.is_file():
-        pytest.skip("ur5 URDF / ssik prebuilt not available")
     with pytest.raises(ValueError, match="does not match"):
         S.scaffold("ur", "ur5", UR5_URDF, "base_link", "tool0", artifact=UR5_ARTIFACT, repos_dir=tmp_path)

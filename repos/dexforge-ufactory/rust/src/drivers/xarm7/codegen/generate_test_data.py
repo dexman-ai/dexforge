@@ -1,6 +1,6 @@
 """Generate the Rust reference dataset for the UFactory xArm7 IK port.
 
-Provenance for ``src/drivers/xarm7/test_data.rs``. Reproduces the test data
+Provenance for ``src/drivers/xarm7/test_data.bin``. Reproduces the test data
 required by the issue:
 
   1. Sample 500 valid SE(3) target poses (forward kinematics of random,
@@ -124,13 +124,11 @@ for c in cases:
     ncounts[len(c.solutions)] = ncounts.get(len(c.solutions), 0) + 1
 print("solution-count distribution:", dict(sorted(ncounts.items())))
 
-bin_path, rs_path = write_ik_test_data(
+bin_path = write_ik_test_data(
     driver_dir=_DRIVER_DIR,
-    arm="xarm7",
     dof=7,
     cases=cases,
-    has_singular_tuple=False,
     allow_refinement=True,
     refinement_max_iters=REFINE_ITERS,
 )
-print("wrote", bin_path, "bytes", bin_path.stat().st_size, "and", rs_path)
+print("wrote", bin_path, "bytes", bin_path.stat().st_size)

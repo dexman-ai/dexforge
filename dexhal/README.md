@@ -15,9 +15,8 @@ fixes their shape and supplies what is identical for every arm.
 | In the driver crate | In dexhal |
 | :-- | :-- |
 | `ik_solver.rs`: `fk`, `solve` — the arm's own IK, including FK verification, refinement, de-duplication, joint limits and seed ordering | The trait the driver implements: `ArmModel` |
-| `generated_kinematics.rs`: `jacobian` | TCP re-referencing, tool-frame quantities, pseudo-inverse |
-| `generated_dynamics.rs`: `gravity`, `mass_matrix`, `coriolis`, `inverse_dynamics` of the arm's own links | Payload contribution to each of them |
-| `arm.rs`: `impl ArmModel for <Arm>` delegating to the three files above | `Arm`: the model plus runtime TCP, payload, gravity and calibration |
+| `generated_dynamics.rs`: `jacobian`, `gravity`, `mass_matrix`, `coriolis`, `inverse_dynamics` of the arm's own links | TCP re-referencing, tool-frame quantities, pseudo-inverse; payload contribution to each of the dynamics terms |
+| `arm.rs`: `impl ArmModel for <Arm>` delegating to the two files above | `Arm`: the model plus runtime TCP, payload, gravity and calibration |
 | `manifest.yaml`, `connect`, `disconnect`, `read_states`, `write_command` | `ArmManifest`, the buffer layouts, `ArmDriver` |
 | Tests against the real solver | Tests of the contract and the shared math, on a stand-in arm |
 
@@ -51,7 +50,7 @@ impl ArmModel<6, 16> for Ur5 {
     const HAS_DYNAMICS: bool = true;
 
     fn flange_fk(q: &[f64; 6]) -> Pose { ik_solver::fk(q) }
-    fn flange_jacobian(q: &[f64; 6]) -> [[f64; 6]; 6] { generated_kinematics::jacobian(q) }
+    fn flange_jacobian(q: &[f64; 6]) -> [[f64; 6]; 6] { generated_dynamics::jacobian(q) }
     fn flange_solve(/* target, max_solutions, q_seed, respect_limits, … */) -> [Option<[f64; 6]>; 16] {
         ik_solver::solve(/* … */)
     }
@@ -103,8 +102,9 @@ what the servo contract uses) runs a seeded refinement first and may return a
 non-nearest root; `IkKind::Near` prefers the closest candidate the driver can
 produce, at higher cost (exact for 6-DOF, approximate by stage order for
 7-DOF).
-`ik_all` copies as many solutions as the output buffer holds (the nearest
-ones when seeded); size it to the arm's maximum to receive them all.
+`ik_all` copies as many solutions as the output buffer holds (when seeded,
+each joint on the seed's 2π turn where the limits allow, least joint travel
+first); size it to the arm's maximum to receive them all.
 `ik_one` moves each joint to the 2π turn nearest the seed when the limits
 allow, and discards every proposed solution (checked after polishing) with
 a joint more than `IK_DEFAULT_MAX_JOINT_STEP` (π/2) from the seed, or (7-DOF)
@@ -214,10 +214,10 @@ excited every joint (`4·DOF + 6` for pose samples). See the module docs.
 
 | Role | dexhal item |
 | :-- | :-- |
-| Version & modes | `MAX_DOF` (8), `ContractVersion`, `CONTRACT_VERSION` (0.4.0), `ActiveMode` |
+| Version & modes | `MAX_DOF` (8), `ContractVersion`, `CONTRACT_VERSION` (0.5.0), `ActiveMode` |
 | Static capabilities, read once at boot | `ArmManifest` (from `manifest.yaml`) |
-| Driver → kernel buffer, every cycle | `CoreState` (62 × f64) + aux tail, `CoreStateView` / `CoreStateViewMut` |
-| Kernel → driver buffer, every cycle | `CoreCommand` (109 × f64, no tail), `CoreCommandView` / `CoreCommandViewMut` |
+| Driver → kernel buffer, every cycle | `CoreState` (64 × f64) + aux tail, `CoreStateView` / `CoreStateViewMut` |
+| Kernel → driver buffer, every cycle | `CoreCommand` (111 × f64, no tail), `CoreCommandView` / `CoreCommandViewMut` |
 | Host-side model & dynamics | `ArmMath` (`Send`), `DynamicsState`, `CalibrationData` (95 × f64) |
 | Driver trait | `ArmDriver` (`Send`) |
 
@@ -296,7 +296,7 @@ the log carries the driver's own `inverse_dynamics` as `tau_model`):
 
 ### Buffers
 
-`CoreState` (62 × `f64`) and `CoreCommand` (109 × `f64`) are `#[repr(C)]`
+`CoreState` (64 × `f64`) and `CoreCommand` (111 × `f64`) are `#[repr(C)]`
 all-`f64` structs whose layout is the wire layout. Cartesian wire fields
 (`tcp_pose`, `tcp_twist`, `wrench`, `target_pose`, `target_twist`,
 `target_wrench`) are at the TCP origin in base axes; `CoreCommand::task_frame`
@@ -578,15 +578,20 @@ works without any extra setup. Test it with `cargo test -p dexforge-mock-core`.
 
 `plugin/` (`dexhal-plugin`) is a stable C ABI around `ArmDriver` and `ArmMath`,
 so a host can load a driver it was not compiled with. A driver crate builds as
-a `cdylib`, implements `PluginDriver` (`create(config, clock)` + `create_math()`) and calls
+a `cdylib`, implements `PluginDriver` (`create(config, clock)` + `create_math(config)`) and calls
 `export_plugin!(MyDriver<…>)`, which exports `dexhal_plugin_entry`. The host
 loads it with `Plugin::load(path)` (ABI version 5 and contract major / minor are checked),
-then calls `create_driver(config)` and `create_math()` to get a
+then calls `create_driver(config)` and `create_math(config)` to get a
 `LoadedDriver: ArmDriver` and a `LoadedMath: ArmMath`. The mock driver is the
 reference export (`mock/rust/src/plugin.rs`); its tests in
 `mock/rust/tests/plugin.rs` check plugin-vs-direct parity and load
 `dexforge_mock_core` dynamically (`cargo build --release -p dexforge-mock-core`
 first).
+
+Every OEM arm ships the same way. `repos/dexforge-<oem>/plugins/<arm>` is a `cdylib`
+named `dexforge_<oem>_<arm>`, built by `cargo build --release --workspace` in the vendor
+repo. It exports the arm's driver, and the core crate's `plugin` feature provides the
+driver's `PluginDriver` impl. `codegen/scaffold.py` generates both for new arms.
 
 The host clock crosses the boundary as a `HostClock` (`extern "C" fn() -> f64`)
 passed to `driver_create`: `no_std` drivers stamp `receive_time` and any other

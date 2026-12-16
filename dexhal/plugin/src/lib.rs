@@ -16,7 +16,9 @@
 //!     fn create(config: &[u8], clock: HostClock) -> Result<Self, ArmError> {
 //!         MyDriver::new(config, clock)
 //!     }
-//!     fn create_math() -> Box<dyn ArmMath> { Box::new(Arm::<MyArm, 6, 8>::new()) }
+//!     fn create_math(config: &[u8]) -> Result<Box<dyn ArmMath>, ArmError> {
+//!         Ok(Box::new(Arm::<MyArm, 6, 8>::new()))
+//!     }
 //! }
 //! dexhal_plugin::export_plugin!(MyDriver);
 //! ```
@@ -28,7 +30,7 @@
 //! ```ignore
 //! let plugin = unsafe { Plugin::load(Path::new("libmy_driver.so")) }?;
 //! let driver: Box<dyn ArmDriver> = Box::new(plugin.create_driver(b"")?);
-//! let math: Box<dyn ArmMath> = Box::new(plugin.create_math()?);
+//! let math: Box<dyn ArmMath> = Box::new(plugin.create_math(b"")?);
 //! ```
 //!
 //! # Rules of the boundary
@@ -55,6 +57,8 @@ use dexhal::math::{
 mod clock;
 mod export;
 mod host;
+#[cfg(feature = "model-file")]
+pub mod model_file;
 
 pub use clock::{perf_counter, CLOCK_SYMBOL};
 pub use export::{vtable, PluginDriver};
@@ -64,7 +68,11 @@ pub use host::{LoadedDriver, LoadedMath, Plugin, PluginError};
 /// to their layout. v5: `driver_create` takes the host's [`HostClock`].
 /// v6: `read_states` (batch read with a deadline), [`status::TIMEOUT`],
 /// [`ManifestDesc::max_batch`] and [`manifest_flag::STATE_PACED`].
-pub const ABI_VERSION: u32 = 6;
+/// v7: `math_create` takes the driver's config blob, so the planner's model
+/// is configured like the driver's (e.g. from the same saved model file);
+/// `tare_wrench_native`.
+/// v8: `math_tcp_offset`.
+pub const ABI_VERSION: u32 = 8;
 
 /// Name of the entry point a driver library exports (an [`EntryFn`]).
 pub const ENTRY_SYMBOL: &str = "dexhal_plugin_entry";
@@ -632,6 +640,8 @@ pub struct PluginVTable {
     pub clear_calibration: unsafe extern "C" fn(driver: *mut c_void) -> FfiResult,
     pub set_ik_max_joint_step: unsafe extern "C" fn(driver: *mut c_void, step: f64) -> FfiResult,
     pub clear_faults: unsafe extern "C" fn(driver: *mut c_void) -> FfiResult,
+    /// [`ArmDriver::tare_wrench_native`](dexhal::math::ArmDriver::tare_wrench_native).
+    pub tare_wrench_native: unsafe extern "C" fn(driver: *mut c_void) -> FfiResult,
     /// Writes the reply length to `out_len`.
     pub vendor_command: unsafe extern "C" fn(
         driver: *mut c_void,
@@ -645,7 +655,10 @@ pub struct PluginVTable {
     ) -> FfiResult,
 
     // --- host-side model ---------------------------------------------------
-    pub math_create: unsafe extern "C" fn(out: *mut *mut c_void) -> FfiResult,
+    /// Create an independent model from the same config blob as
+    /// `driver_create`.
+    pub math_create:
+        unsafe extern "C" fn(config: *const u8, len: usize, out: *mut *mut c_void) -> FfiResult,
     pub math_destroy: unsafe extern "C" fn(math: *mut c_void),
     pub math_dof: unsafe extern "C" fn(math: MathHandle) -> usize,
     pub math_is_calibrated: unsafe extern "C" fn(math: MathHandle) -> bool,
@@ -713,6 +726,7 @@ pub struct PluginVTable {
         com: *const [f64; 3],
         inertia: *const [f64; 9],
     ) -> FfiResult,
+    pub math_tcp_offset: unsafe extern "C" fn(math: MathHandle, out: *mut [f64; 7]) -> bool,
     pub math_apply_tcp_offset:
         unsafe extern "C" fn(math: MathHandle, pose: *const [f64; 7]) -> FfiResult,
     pub math_apply_gravity:

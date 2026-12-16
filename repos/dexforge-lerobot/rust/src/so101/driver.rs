@@ -4,8 +4,7 @@
 //! The real arm is a chain of Feetech STS3215 servos on a serial bus, normally driven from
 //! Python by LeRobot (`lerobot`'s `SO101Follower`). A Rust serial driver would be built from the
 //! Feetech protocol documentation, which was not provided; until then `connect`, `disconnect`,
-//! `read_states` and `write_command` return [`ArmError::NotSupported`]. The MuJoCo simulator
-//! (`tools/sim_driver.py`) implements this same contract against a physics model instead.
+//! `read_states` and `write_command` return [`ArmError::NotSupported`].
 
 use dexhal::math::{Arm, ArmDriver, ArmError, ArmManifest, ArmMath, ManifestError};
 
@@ -69,6 +68,20 @@ impl ArmDriver for So101Driver {
 
     fn arm_mut(&mut self) -> &mut dyn ArmMath {
         &mut self.arm
+    }
+}
+
+/// Run-time loading: `plugins/so101` exports this driver from a `cdylib`
+/// (`dexhal_plugin::export_plugin!`). The driver takes no configuration yet,
+/// so the config blob is ignored.
+#[cfg(feature = "plugin")]
+impl dexhal_plugin::PluginDriver for So101Driver {
+    fn create(_config: &[u8], _clock: dexhal::math::HostClock) -> Result<Self, ArmError> {
+        Self::new().map_err(|_| ArmError::Fault("so101 manifest is invalid"))
+    }
+
+    fn create_math(_config: &[u8]) -> Result<std::boxed::Box<dyn ArmMath>, ArmError> {
+        Ok(std::boxed::Box::new(Arm::<So101, DOF, MAX_SOLUTIONS>::new()))
     }
 }
 

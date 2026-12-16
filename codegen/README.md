@@ -23,8 +23,8 @@
      3. Implementing the `ArmDriver` hardware I/O methods (`connect`, `disconnect`, `read_states`, `write_command`, and optional native configuration hooks) from the OEM hardware API / protocol documentation and `manifest.yaml`.
    - **Deterministic Script Responsibilities (No Agent Translation):**
      1. Generating the `ssik` Python artifact (`<arm>_ik.py`) from the URDF and detecting the kinematic solver family.
-     2. Compiling symbolic forward kinematics, geometric Jacobian, and Lagrangian rigid-body dynamics (`gravity`, `mass_matrix`, `coriolis`, `inverse_dynamics`) via SymPy (`generate_dynamics.py`).
-     3. Generating the `ArmModel` implementation (`arm.rs`), nominal `KinematicChain` constants, and crate scaffolding (`Cargo.toml`, `lib.rs`, `mod.rs`) from templates.
+     2. Compiling symbolic forward kinematics, geometric Jacobian, and rigid-body dynamics (`gravity`, `mass_matrix`, `coriolis`, `inverse_dynamics`) via SymPy (`generate_dynamics.py`).
+     3. Generating the `ArmModel` implementation (`arm.rs`), nominal `KinematicChain` constants, crate scaffolding (`Cargo.toml`, `lib.rs`, `mod.rs`) and the per-arm run-time plugin crate (`plugins/<arm>`) from templates.
      4. Generating binary ground-truth datasets and Rust test harnesses for both analytical IK (`ik_test_data.py` via `ssik`) and rigid-body dynamics (`generate_dynamics_test_data.py` via Pinocchio).
 
 ---
@@ -47,10 +47,14 @@ Each OEM lives in its own repository under `repos/dexforge-<oem>/` (with [`repos
 
 ```text
 repos/dexforge-<oem>/
-├── Cargo.toml
+├── Cargo.toml                                  # Workspace: rust + plugins/*
 ├── README.md
+├── plugins/
+│   └── <arm>/                                  # cdylib `dexforge_<oem>_<arm>`: export_plugin!(<Arm>Driver)
+│       ├── Cargo.toml
+│       └── src/lib.rs
 └── rust/
-    ├── Cargo.toml                              # Depends on dexhal, libm, nalgebra (no_std)
+    ├── Cargo.toml                              # Depends on dexhal, libm, nalgebra (no_std); `plugin` feature adds dexhal-plugin
     ├── manifest.yaml                           # Validated by ArmManifest::from_text
     └── src/
         ├── lib.rs                              # Re-exports driver(s) and ArmModel(s)
@@ -59,21 +63,17 @@ repos/dexforge-<oem>/
             └── <arm>/
                 ├── mod.rs                      # Declares arm, ik_solver, generated_*, driver, parity tests
                 ├── arm.rs                      # impl dexhal::math::ArmModel<DOF, MAX> for <Arm>
-                ├── driver.rs                   # impl dexhal::math::ArmDriver for <Arm>Driver
+                ├── driver.rs                   # impl dexhal::math::ArmDriver (+ PluginDriver under `plugin`) for <Arm>Driver
                 ├── ik_solver.rs                # Agent-translated #![no_std] analytical IK + unit tests
                 ├── consts.rs / pq.rs           # (Optional) Baked sub-chain / polynomial constants
-                ├── generated_kinematics.rs     # SymPy-generated symbolic FK & geometric Jacobian
-                ├── generated_dynamics.rs       # SymPy-generated gravity, mass_matrix, coriolis, inverse_dynamics
-                ├── test_data.rs                # #![no_std] loader for IK reference test cases
+                ├── generated_dynamics.rs       # SymPy-generated FK, Jacobian, gravity, mass_matrix, coriolis, inverse_dynamics
                 ├── test_data.bin               # Binary ssik IK ground-truth dataset (500 poses)
-                ├── dynamics_parity.rs          # Pinocchio vs. SymPy dynamics parity test suite
-                ├── dynamics_test_data.rs       # #![no_std] loader for Pinocchio golden dataset
                 ├── dynamics_test_data.bin      # Binary Pinocchio RNEA/CRBA ground-truth dataset (1,000 states)
                 ├── <arm>.urdf                  # Source URDF (provenance)
                 └── codegen/
                     ├── <arm>_ik.py             # Source ssik Python artifact (provenance)
                     ├── generate_code.py        # (Optional) Emits ../consts.rs or ../pq.rs
-                    └── generate_test_data.py   # Emits ../test_data.bin and ../test_data.rs
+                    └── generate_test_data.py   # Emits ../test_data.bin
 ```
 
 All generated Rust in `drivers/<arm>/` (except host I/O in `driver.rs` when using OS sockets/SDKs) must be `#![no_std]`, `#![forbid(unsafe_code)]`, heap-free, and bounded-iteration.
@@ -109,11 +109,11 @@ The master agent prompt guides the coding agent through four sequential phases t
    - Implement `dexhal::math::ArmDriver` (`manifest`, `connect`, `disconnect`, `read_states`, `write_command`, `arm`, `arm_mut`) against the OEM hardware API documentation using zero-copy `CoreStateViewMut` and `CoreCommandView` buffer views. `read_states` drains every pending sample as a batch without threads (the OS receive buffer or SDK queue is the queue); set `latency.timing: state_paced` in `manifest.yaml` when the controller samples commands on a fixed cycle.
 
 ### Step 3: Instantiate Per-Arm Codegen Scripts from Templates
-`codegen/scaffold.py` renders the templates in `codegen/templates/` (vendor crate skeleton, `mod.rs`, `driver.rs` stub, `manifest.yaml` draft with URDF velocity / effort limits, `codegen/generate_test_data.py`, `rust/tests/perf.rs` IK/dynamics timing test, and `arm.rs`). Then, using the selected reference arm's `codegen/` directory:
+`codegen/scaffold.py` renders the templates in `codegen/templates/` (vendor crate skeleton, `mod.rs`, `driver.rs` stub with its `PluginDriver` impl, the `plugins/<arm>` cdylib crate, `manifest.yaml` draft with URDF velocity / effort limits, `codegen/generate_test_data.py`, `rust/tests/perf.rs` IK/dynamics timing test, and `arm.rs`). Then, using the selected reference arm's `codegen/` directory:
 1. **`generate_code.py`** *(when required by the solver family)*:
    - For 7-DOF joint-lock arms (`franka_panda`, `xarm7`, `rizon4`, `rizon10`) or Raghavan-Roth / polynomial arms (`piper`), instantiate `src/drivers/<arm>/codegen/generate_code.py` to precompute and bake locked/reversed 6R sub-chain geometry or polynomial coefficient matrices into `../consts.rs` or `../pq.rs`.
 2. **`generate_test_data.py`** *(required for all arms)*:
-   - Instantiate `src/drivers/<arm>/codegen/generate_test_data.py` to sample 500 reachable SE(3) target poses from `<arm>_ik.py`, apply matching pose polish where applicable, and call `codegen.ik_test_data.write_ik_test_data` to emit `../test_data.bin` and `../test_data.rs`.
+   - Instantiate `src/drivers/<arm>/codegen/generate_test_data.py` to sample 500 reachable SE(3) target poses from `<arm>_ik.py`, apply matching pose polish where applicable, and call `codegen.ik_test_data.write_ik_test_data` to emit `../test_data.bin`.
 
 ### Step 4: Run All Generators and Verify Parity
 The coding agent executes the deterministic generators in order and runs the test suites:
@@ -132,7 +132,7 @@ The coding agent executes the deterministic generators in order and runs the tes
        --base <base_link> --ee <ee_link> \
        --output repos/dexforge-<oem>/rust/src/drivers/<arm>/generated_dynamics.rs
    ```
-   Produces `generated_dynamics.rs` (`DOF`, `fk`, `jacobian`, `gravity`, `mass_matrix`, `coriolis`, `inverse_dynamics`) and re-exports `DOF`, `fk`, and `jacobian` in `generated_kinematics.rs`.
+   Produces `generated_dynamics.rs` (`DOF`, `fk`, `jacobian`, `gravity`, `mass_matrix`, `coriolis`, `inverse_dynamics`); `arm.rs` and `ik_solver.rs` take FK and the Jacobian from it.
 
 3. **Generate `arm.rs` (`ArmModel` Implementation):**
    ```sh
@@ -152,7 +152,7 @@ The coding agent executes the deterministic generators in order and runs the tes
    ```sh
    python repos/dexforge-<oem>/rust/src/drivers/<arm>/codegen/generate_test_data.py
    ```
-   Produces `test_data.bin` and `test_data.rs` (500 reachable poses verified against Python `ssik`).
+   Produces `test_data.bin` (500 reachable poses verified against Python `ssik`).
 
 5. **Generate Pinocchio Dynamics Ground-Truth Test Data:**
    ```sh
@@ -162,13 +162,21 @@ The coding agent executes the deterministic generators in order and runs the tes
        --output-dir repos/dexforge-<oem>/rust/src/drivers/<arm> \
        --arm <arm> --samples 1000 --seed 0
    ```
-   Produces `dynamics_test_data.bin`, `dynamics_test_data.rs`, and `dynamics_parity.rs` (1,000 random states comparing SymPy Lagrangian dynamics against Pinocchio CRBA/RNEA).
+   Produces `dynamics_test_data.bin` (1,000 random states comparing the generated dynamics against Pinocchio CRBA/RNEA to `1e-9`).
+
+   Steps 2, 3 and 5 all read the URDF. After any URDF edit, rerun all three: the `dynamics_parity` test fails when `generated_dynamics.rs` and the dataset come from different URDF revisions.
 
 6. **Build and Run All Tests:**
    ```sh
    cargo test --manifest-path repos/dexforge-<oem>/Cargo.toml
    ```
    The agent diagnoses any compilation errors, FK/IK tolerance mismatches, or Pinocchio dynamics parity failures, updates the generated driver files, and re-runs `cargo test` until the crate builds cleanly and all tests pass.
+
+7. **Build the Run-Time Plugin:**
+   ```sh
+   cargo build --release --manifest-path repos/dexforge-<oem>/Cargo.toml --workspace
+   ```
+   Builds `plugins/<arm>` into `target/release/dexforge_<oem>_<arm>.{dll,so,dylib}`. This is how hosts load the arm: dexzero has no compile-time dependency on any OEM crate, and it loads drivers (including for simulation) only through `dexhal-plugin`. The scaffold writes the plugin crate, adds it to the workspace `members`, and puts the `PluginDriver` impl in `driver.rs` under `#[cfg(feature = "plugin")]`. Vendor crates created before this step need the `plugin` feature in `rust/Cargo.toml`; see [`new_driver.md`](new_driver.md) Step 2.
 
 ---
 
@@ -178,16 +186,16 @@ The coding agent executes the deterministic generators in order and runs the tes
 
 `codegen/generate_dynamics.py` is an offline symbolic compiler:
 - **Kinematics from the `ssik` artifact:** It sources the product-of-exponentials chain (`_JOINT_T_LEFTS`, `_JOINT_AXES`, `_JOINT_T_RIGHTS`) directly from `<arm>_ik.py`, derives closed-form forward kinematics (`fk(q: &[f64; N]) -> [[f64; 4]; 4]`) and the geometric Jacobian (`jacobian(q: &[f64; N]) -> [[f64; N]; 6]`, rows `[Jv; Jw]`), and emits branch-free `sympy.cse()` expressions using `libm::*` transcendentals and `core::f64::consts::PI`.
-- **Manipulator dynamics from the URDF:** When `--urdf <file>` carries `<inertial>` blocks for the actuated links, the compiler aligns the URDF base frame to the `ssik` base frame (`R_base`) and derives the Lagrangian rigid-body dynamics:
+- **Manipulator dynamics from the URDF:** When `--urdf <file>` carries `<inertial>` blocks for the actuated links, the compiler aligns the URDF base frame to the `ssik` base frame (`R_base`) and derives the rigid-body dynamics:
 
 | Function | Returns | Meaning |
 | :--- | :--- | :--- |
 | `gravity(q, g_world)` | `[f64; N]` | Holding torque $\tau = \partial U / \partial q$ for $U = -\sum m_i (g \cdot p_{\text{com},i})$ |
 | `mass_matrix(q)` | `[[f64; N]; N]` | Symmetric joint-space inertia $M = \sum (m_i J_{v,i}^T J_{v,i} + J_{w,i}^T R_i I_i R_i^T J_{w,i})$ |
-| `coriolis(q, qd)` | `[f64; N]` | Velocity-product torque $C(q, \dot{q})\dot{q}$ from the Christoffel symbols of the first kind |
+| `coriolis(q, qd)` | `[f64; N]` | Velocity-product torque $C(q, \dot{q})\dot{q}$ from a recursive Newton-Euler pass with gravity and $\ddot{q}$ set to zero |
 | `inverse_dynamics(q, qd, qdd, g_world)` | `[f64; N]` | Feed-forward torque $\tau = M(q)\ddot{q} + C(q, \dot{q})\dot{q} + g(q)$ |
 
-Writing to `generated_dynamics.rs` also emits the sibling `generated_kinematics.rs` (`pub use super::generated_dynamics::{fk, jacobian, DOF};`) so the CSE expressions are compiled once.
+`gravity` and `mass_matrix` are closed forms passed through `sympy.cse()`. `coriolis` is the recursion itself, written out as a straight-line program: fixed joints are folded so each actuated joint carries one composite body, the forward pass propagates angular velocity, angular acceleration and linear acceleration in link coordinates, the backward pass accumulates force and moment, and every intermediate becomes one `let` (equal lines shared, unused ones dropped). It has no branches or loops, like the other functions, and stays at a few hundred lines for any arm; the Christoffel-symbol expansion of the same term ran to thousands of lines on a 7-DOF arm and took 4–13× longer per `dynamics` call. `codegen/tests/test_generate_dynamics.py` checks the recursion against the Christoffel expansion on small chains.
 
 ### Pinocchio Dynamics Ground Truth (`generate_dynamics_test_data.py`)
 
@@ -197,7 +205,7 @@ Writing to `generated_dynamics.rs` also emits the sibling `generated_kinematics.
 - `computeCoriolisMatrix(q, qd) @ qd` $\rightarrow$ `C(q, qd) qd`
 - `rnea(q, qd, qdd)` $\rightarrow$ `tau`
 
-It writes `dynamics_test_data.bin`, `dynamics_test_data.rs`, and `dynamics_parity.rs` into the driver directory. Day-to-day `cargo test` runs in pure Rust without requiring Pinocchio.
+It writes `dynamics_test_data.bin` into the driver directory; the `dynamics_parity` test in the arm's `mod.rs` checks it through `crate::datasets::check_dynamics` (`dexhal/conformance/datasets.rs`), which every OEM crate includes once from `src/lib.rs`. With a non-default `--gravity`, pass the vector the script prints to that call instead of `DEFAULT_GRAVITY`. Day-to-day `cargo test` runs in pure Rust without requiring Pinocchio.
 
 ### Deterministic Spatial Bypass for General 6R (`Raghavan-Roth`)
 
@@ -221,12 +229,11 @@ See [`upgrade_ssik_version.md`](upgrade_ssik_version.md) when upgrading the `ssi
 | `README.md` | This architecture and workflow specification. |
 | `new_driver.md` | Master agent prompt: inputs, hard rules, and the four-step workflow with exact commands. |
 | `translate_ssik_artifact.md` | Prompt instructions for translating a `ssik` Python IK solver into `#![no_std]` Rust against `dexhal::math`. |
-| `ur5_dynamics_template.md` | Reference checklist and conventions for wiring symbolic dynamics and Pinocchio parity tests. |
 | `upgrade_ssik_version.md` | Runbook for upgrading the locked `ssik` version in `pyproject.toml` and regenerating arm test data. |
 | `ssik_artifact.py` | Deterministic `ssik` artifact builder / inspector: `build` (URDF $\rightarrow$ `<arm>_ik.py`), `inspect` (DOF, `MAX_SOLUTIONS`, joints, limits, solver family + reference arm), and the artifact $\rightarrow$ `KinematicChain` mapping. |
-| `scaffold.py` | Deterministic scaffolder: vendor crate skeleton, arm `mod.rs` / `driver.rs` / `manifest.yaml` / `codegen/generate_test_data.py` from `templates/`, and the always-regenerated `arm.rs` (`ArmModel`). |
-| `templates/` | Crate and script templates rendered by `scaffold.py` (`vendor/`, `arm/`). |
-| `generate_dynamics.py` | Deterministic SymPy compiler: `ssik` artifact + URDF `<inertial>` $\rightarrow$ `#![no_std]` Rust (`fk`, `jacobian`, `gravity`, `mass_matrix`, `coriolis`, `inverse_dynamics`) in `generated_dynamics.rs`, plus the `generated_kinematics.rs` re-export. |
-| `generate_dynamics_test_data.py` | Deterministic Pinocchio ground-truth generator: URDF $\rightarrow$ `dynamics_test_data.bin`, `dynamics_test_data.rs`, `dynamics_parity.rs`. |
-| `ik_test_data.py` | Shared binary packer/unpacker, `#![no_std]` Rust loader emitter, and monorepo arm-discovery helpers for `ssik` IK reference datasets (`test_data.bin`, `test_data.rs`). |
+| `scaffold.py` | Deterministic scaffolder: vendor crate skeleton, arm `mod.rs` / `driver.rs` (with its `PluginDriver` impl) / `manifest.yaml` / `codegen/generate_test_data.py` from `templates/`, the `plugins/<arm>` run-time plugin crate (registered in the workspace), and the always-regenerated `arm.rs` (`ArmModel`). |
+| `templates/` | Crate and script templates rendered by `scaffold.py` (`vendor/`, `arm/`, `plugin/`). |
+| `generate_dynamics.py` | Deterministic SymPy compiler: `ssik` artifact + URDF `<inertial>` $\rightarrow$ `#![no_std]` Rust (`fk`, `jacobian`, `gravity`, `mass_matrix`, `coriolis`, `inverse_dynamics`) in `generated_dynamics.rs`. |
+| `generate_dynamics_test_data.py` | Deterministic Pinocchio ground-truth generator: URDF $\rightarrow$ `dynamics_test_data.bin`. |
+| `ik_test_data.py` | Shared binary packer/unpacker and monorepo arm-discovery helpers for `ssik` IK reference datasets (`test_data.bin`, read in Rust by `dexhal/conformance/datasets.rs`). |
 | `next/` | FACTR 2 learned torque observer (`dexhal/specs/factr2.md`): `dexnext.py` (`.dexnext` format + NumPy reference of `LstmObserver`), `train_next.py` (PyTorch training from a `dexzero` free-space log + parity-checked export; `pip install .[next]`), `make_fixtures.py` (Rust parity fixture `dexhal/tests/fixtures/next/parity.expected`). |

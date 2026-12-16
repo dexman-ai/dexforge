@@ -14,9 +14,12 @@ path = "src/lib.rs"
 default = ["std"]
 # Host I/O (sockets, vendor SDKs) in `drivers/<arm>/driver.rs`.
 std = []
+# `dexhal_plugin::PluginDriver` for every driver (used by the `plugins/<arm>` cdylibs).
+plugin = ["std", "dep:dexhal-plugin"]
 
 [dependencies]
 dexhal = { path = "../../../dexhal" }
+dexhal-plugin = { path = "../../../dexhal/plugin", optional = true }
 libm = "0.2"
 
 [dependencies.nalgebra]

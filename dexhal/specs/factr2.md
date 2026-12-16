@@ -94,7 +94,7 @@ Collection runs against a live kernel and belongs to `dexzero`; `dexforge` only 
 3. Command ~10 minutes of coverage-oriented free-space trajectories (`move(..., interpolation='joint')` and Cartesian workspace sweeps, following FACTR 2 Appendix A.3):
    * Phase 1: Single-joint sweeps across each joint's limit range at slow and fast speeds.
    * Phase 2: Multi-joint coupled sinusoidal / Cartesian trajectories covering diverse postures and velocities.
-4. Stream full-rate samples directly from the `state` ZeroChannel ring (or `McapRecorder`, avoiding slow Python sleep-loop polling on `read_state()` that drops or aliases ticks):
+4. Stream full-rate samples directly from the `state` ZeroChannel ring (or dexzero's dextape hook `TapeLogger`, avoiding slow Python sleep-loop polling on `read_state()` that drops or aliases ticks):
    * Log `(tick, timestamp, q, qd, q_cmd, qdd_ref, tau_link)` using latency-compensated `state.q`, `state.qd`, commanded `state.q_cmd`, reference `state.qdd_ref`, and scaled link torque $\tau_{\text{link}} = \text{manifest.link\_torques}(\text{state.torques})$.
    * For `FrictionResidual` training, also log `tau_model` $= \tau_{\text{rigid}} + \tau_{\text{payload}}(P_{\text{train}})$ from the driver's own `ArmMath::inverse_dynamics(q, qd, qdd_ref)` with the collection payload configured, so the training target and the runtime `flange_inverse_dynamics` correction come from the same model (no URDF / external dynamics library in training).
    * Split into contiguous fault-free / contact-free segments, discarding frames (with a safety margin) where `kernel_fault != 0`, `driver_fault != 0`, or `in_contact == 1.0`.

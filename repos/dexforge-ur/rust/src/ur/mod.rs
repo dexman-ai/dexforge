@@ -15,6 +15,8 @@ pub mod driver;
 #[cfg(feature = "plugin")]
 pub mod plugin;
 #[cfg(feature = "std")]
+pub mod primary;
+#[cfg(feature = "std")]
 pub mod rtde;
 #[cfg(feature = "std")]
 pub mod script;
@@ -32,6 +34,8 @@ pub const DOF: usize = 6;
 pub trait UrVariant<const MAX: usize>: 'static {
     type Arm: ArmModel<DOF, MAX> + 'static;
     const MANIFEST: &'static str;
+    /// Primary interface ConfigurationData robot type and subtype.
+    const ROBOT_TYPE: (i32, i32);
 }
 
 /// Why a variant manifest did not parse, or the options do not fit it.

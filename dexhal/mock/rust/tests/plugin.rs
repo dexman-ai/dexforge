@@ -182,7 +182,7 @@ fn vendor_commands_cross_the_boundary() {
 
 #[test]
 fn math_matches_the_direct_model() {
-    let math = plugin().create_math().unwrap();
+    let math = plugin().create_math(b"").unwrap();
     let direct = Arm::<MockArm, 6, 1>::new();
     let q = padded([0.3, -0.2, 0.5, -0.1, 0.4, 0.2]);
     let qd = padded([0.1; 6]);
@@ -238,11 +238,23 @@ fn math_matches_the_direct_model() {
 
 #[test]
 fn independent_math_is_configurable() {
-    let mut math = plugin().create_math().unwrap();
+    let mut math = plugin().create_math(b"").unwrap();
     assert_eq!(math.apply_gravity([0.0, 0.0, -9.81]), Ok(()));
     assert_eq!(math.apply_ik_max_joint_step(0.2), Ok(()));
     assert!(math.apply_payload(f64::NAN, [0.0; 3], [0.0; 9]).is_err());
     math.remove_calibration();
+}
+
+#[test]
+fn independent_math_reports_its_tcp() {
+    let mut math = plugin().create_math(b"").unwrap();
+    assert_eq!(math.tcp_offset(), [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]);
+    let pose = [0.01, -0.02, 0.15, 0.0, 0.0, 0.3826834323650898, 0.9238795325112867];
+    math.apply_tcp_offset(pose).unwrap();
+    let got = math.tcp_offset();
+    for (g, p) in got.iter().zip(pose) {
+        assert!((g - p).abs() < 1e-12, "{got:?}");
+    }
 }
 
 #[test]
@@ -395,7 +407,7 @@ fn drivers_without_an_observer_fall_back_to_the_model() {
     // MockArm has no dynamics.
     assert_eq!(d.step_free_torque(&state, &q, &q, &q, Some(&q)), None);
     d.reset_torque_observer();
-    let mut math = plugin().create_math().unwrap();
+    let mut math = plugin().create_math(b"").unwrap();
     assert_eq!(math.step_free_torque_padded(&q, &q, &q, None, 500), None);
     assert_eq!(math.payload_torque_padded(&q, &q, &q), Some([0.0; MAX_DOF]));
     math.reset_torque_observer_state();

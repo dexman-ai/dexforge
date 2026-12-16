@@ -1,5 +1,5 @@
 [workspace]
-members = ["rust"]
+members = ["rust", "plugins/rizon4", "plugins/rizon10"]
 resolver = "2"
 
 [profile.dev]

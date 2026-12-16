@@ -21,8 +21,9 @@ pub trait PluginDriver: ArmDriver + Sized + 'static {
     fn create(config: &[u8], clock: HostClock) -> Result<Self, ArmError>;
 
     /// An independent host-side model of the same arm, for a thread other
-    /// than the one driving the hardware.
-    fn create_math() -> Box<dyn ArmMath>;
+    /// than the one driving the hardware, built from the same config blob as
+    /// [`create`](Self::create) (so e.g. a saved model file is in both).
+    fn create_math(config: &[u8]) -> Result<Box<dyn ArmMath>, ArmError>;
 }
 
 fn guard(f: impl FnOnce() -> Result<(), ArmError>) -> FfiResult {
@@ -239,6 +240,11 @@ unsafe extern "C" fn clear_faults<T: PluginDriver>(d: *mut c_void) -> FfiResult 
     guard(|| unsafe { driver::<T>(d) }.clear_faults())
 }
 
+unsafe extern "C" fn tare_wrench_native<T: PluginDriver>(d: *mut c_void) -> FfiResult {
+    // SAFETY: live handle.
+    guard(|| unsafe { driver::<T>(d) }.tare_wrench_native())
+}
+
 #[allow(clippy::too_many_arguments)]
 unsafe extern "C" fn vendor_command<T: PluginDriver>(
     d: *mut c_void,
@@ -266,9 +272,14 @@ unsafe extern "C" fn vendor_command<T: PluginDriver>(
     })
 }
 
-unsafe extern "C" fn math_create<T: PluginDriver>(out: *mut *mut c_void) -> FfiResult {
+unsafe extern "C" fn math_create<T: PluginDriver>(
+    config: *const u8,
+    len: usize,
+    out: *mut *mut c_void,
+) -> FfiResult {
     guard(|| {
-        let boxed: Box<Box<dyn ArmMath>> = Box::new(T::create_math());
+        // SAFETY: valid config slice.
+        let boxed: Box<Box<dyn ArmMath>> = Box::new(T::create_math(unsafe { slice(config, len) })?);
         // SAFETY: valid out pointer.
         unsafe { out.write(Box::into_raw(boxed).cast()) };
         Ok(())
@@ -445,6 +456,11 @@ unsafe extern "C" fn math_apply_payload<T: PluginDriver>(
     guard(|| Ok(unsafe { math_mut::<T>(h).apply_payload(mass_kg, *com, *inertia) }?))
 }
 
+unsafe extern "C" fn math_tcp_offset<T: PluginDriver>(h: MathHandle, out: *mut [f64; 7]) -> bool {
+    // SAFETY: live handle and valid pointer.
+    unsafe { query(out, || Some(math_ref::<T>(h).tcp_offset())) }
+}
+
 unsafe extern "C" fn math_apply_tcp_offset<T: PluginDriver>(
     h: MathHandle,
     pose: *const [f64; 7],
@@ -549,6 +565,7 @@ pub const fn vtable<T: PluginDriver>() -> PluginVTable {
         clear_calibration: clear_calibration::<T>,
         set_ik_max_joint_step: set_ik_max_joint_step::<T>,
         clear_faults: clear_faults::<T>,
+        tare_wrench_native: tare_wrench_native::<T>,
         vendor_command: vendor_command::<T>,
         math_create: math_create::<T>,
         math_destroy,
@@ -565,6 +582,7 @@ pub const fn vtable<T: PluginDriver>() -> PluginVTable {
         math_pose_residual: math_pose_residual::<T>,
         math_external_wrench: math_external_wrench::<T>,
         math_apply_payload: math_apply_payload::<T>,
+        math_tcp_offset: math_tcp_offset::<T>,
         math_apply_tcp_offset: math_apply_tcp_offset::<T>,
         math_apply_gravity: math_apply_gravity::<T>,
         math_apply_calibration: math_apply_calibration::<T>,

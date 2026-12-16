@@ -13,7 +13,7 @@ path = "src/lib.rs"
 [features]
 default = ["std"]
 # Host I/O: the shared UR driver (`src/ur`: RTDE, Dashboard, script upload).
-std = ["dep:socket2", "dep:dexforge-ur-io"]
+std = ["dep:socket2", "dep:dexforge-ur-io", "dep:dexhal-plugin", "dexhal-plugin/model-file"]
 # `dexhal_plugin::PluginDriver` for every `UrDriver` (used by `plugins/*`).
 plugin = ["std", "dep:dexhal-plugin"]
 # Builds the tests that need a controller (URSim): `cargo ursim`.

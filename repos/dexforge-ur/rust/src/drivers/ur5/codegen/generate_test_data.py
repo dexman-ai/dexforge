@@ -1,20 +1,20 @@
 """Generate the Rust reference dataset for the UR5 IK port.
 
-Provenance for ``src/drivers/ur5/test_data.rs``. Reproduces the test data
+Provenance for ``src/drivers/ur5/test_data.bin``. Reproduces the test data
 required by the issue:
 
   1. Sample 500 valid SE(3) target poses (forward kinematics of random,
      in-limit joint configurations, guaranteeing reachability).
   2. Run the reference Python solver
      ``codegen/ur5_ik.py``'s ``solve(T, respect_limits=False)`` on each pose.
-  3. Retain poses with >1 solution and emit ``(pose, solutions)`` pairs as a
-     Rust ``static`` slice consumed by the ``#[cfg(test)]`` module.
+  3. Retain poses with >1 solution and write ``(pose, solutions)`` pairs to
+     ``test_data.bin``, consumed by the ``#[cfg(test)]`` module.
 
 Usage::
 
     pip install ssik   # solver runtime (sp6) used by the artifact
     python repos/dexforge-ur/rust/src/drivers/ur5/codegen/generate_test_data.py
-    # writes …/ur5/test_data.rs (sibling of ik_solver.rs)
+    # writes …/ur5/test_data.bin (sibling of ik_solver.rs)
 
 The RNG seed is fixed so regenerating the file is deterministic.
 """
@@ -58,13 +58,11 @@ for c in cases:
     ncounts[len(c.solutions)]=ncounts.get(len(c.solutions),0)+1
 print("solution-count distribution:",ncounts)
 
-bin_path, rs_path = write_ik_test_data(
+bin_path = write_ik_test_data(
     driver_dir=_DRIVER_DIR,
-    arm="ur5",
     dof=6,
     cases=cases,
-    has_singular_tuple=False,
     allow_refinement=False,
     refinement_max_iters=15,
 )
-print("wrote", bin_path, "bytes", bin_path.stat().st_size, "and", rs_path)
+print("wrote", bin_path, "bytes", bin_path.stat().st_size)

@@ -1,3 +1,3 @@
 [workspace]
-members = ["rust"]
+members = ["rust", "plugins/xarm7"]
 resolver = "2"
