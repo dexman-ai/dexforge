@@ -7,7 +7,7 @@ dexzero kernel loads its planner model, so the viewer runs the kernel's IK
 (``ik_all``), TCP offset and calibration (``--config``, e.g. ``model=<file>``).
 The loader is ``dexforge_plugin.PluginMath`` from ``tools/plugin_bindings``; it works for
 any arm's plugin. The arm is drawn from the driver's URDF kinematic chain, in
-the model's base frame. Links use the meshes in ``tools/meshes/<arm>`` when
+the model's base frame. Links use the ``meshes/`` folder beside the URDF when
 present (``tools/fetch_arm_meshes.py`` fetches the OEM meshes for most arms),
 otherwise lines and spheres (``--capsules`` forces those).
 
@@ -58,7 +58,6 @@ _LINK_RADIUS = 0.022
 _JOINT_RADIUS = 0.032
 _AXIS_LEN = 0.08
 _FK_TOL = 1e-4
-_MESH_ROOT = _REPO_ROOT / "tools" / "meshes"
 _PALETTE = [(190, 190, 200), (90, 140, 215)]
 
 _REPOS = _REPO_ROOT / "repos"
@@ -114,7 +113,7 @@ def _joint_limits(urdf: Path) -> dict:
 
 
 def _link_meshes(urdf: Path, name: str, drawn: set) -> dict:
-    """Map the drawn URDF links to local ``tools/meshes/<arm>/<stem>.stl`` files, if present.
+    """Map the drawn URDF links to ``meshes/<stem>.stl`` beside the URDF, if present.
 
     The stem is the link's mesh file name; a link with no mesh element uses
     ``<link name>.stl``. Links not drawn are skipped (they would not move).
@@ -130,7 +129,7 @@ def _link_meshes(urdf: Path, name: str, drawn: set) -> dict:
             mesh = node.find("geometry/mesh") if node is not None else None
             if mesh is None:
                 continue
-            stl = _MESH_ROOT / name / (Path(mesh.get("filename")).stem + ".stl")
+            stl = urdf.parent / "meshes" / (Path(mesh.get("filename")).stem + ".stl")
             if not stl.is_file() or mesh.get("scale") not in (None, "1 1 1"):
                 continue
             org = node.find("origin")
@@ -140,7 +139,7 @@ def _link_meshes(urdf: Path, name: str, drawn: set) -> dict:
             break
         else:
             if link.find("visual/geometry/mesh") is None and link.find("collision/geometry/mesh") is None:
-                stl = _MESH_ROOT / name / f"{link.get('name')}.stl"
+                stl = urdf.parent / "meshes" / f"{link.get('name')}.stl"
                 if stl.is_file():
                     out[link.get("name")] = (stl, (0, 0, 0), (0, 0, 0))
     return out
