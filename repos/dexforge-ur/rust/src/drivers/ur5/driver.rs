@@ -12,6 +12,7 @@ pub struct Ur5Variant;
 impl UrVariant<MAX_SOLUTIONS> for Ur5Variant {
     type Arm = Ur5;
     const MANIFEST: &'static str = include_str!("../../../manifest.yaml");
+    const ROBOT_TYPE: (i32, i32) = (1, 3);
 }
 
 /// UR5e with a Robotiq 2F-85 gripper.
@@ -20,6 +21,7 @@ pub struct Ur5RobotiqVariant;
 impl UrVariant<MAX_SOLUTIONS> for Ur5RobotiqVariant {
     type Arm = Ur5;
     const MANIFEST: &'static str = include_str!("../../../manifest_ur5_robotiq.yaml");
+    const ROBOT_TYPE: (i32, i32) = (1, 3);
 }
 
 /// Manifest of the default variant.

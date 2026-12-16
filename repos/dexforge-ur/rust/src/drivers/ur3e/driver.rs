@@ -12,6 +12,7 @@ pub struct Ur3eVariant;
 impl UrVariant<MAX_SOLUTIONS> for Ur3eVariant {
     type Arm = Ur3e;
     const MANIFEST: &'static str = include_str!("../../../manifest_ur3e.yaml");
+    const ROBOT_TYPE: (i32, i32) = (3, 3);
 }
 
 /// Manifest of the default variant.

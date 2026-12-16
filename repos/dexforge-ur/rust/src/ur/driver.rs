@@ -887,6 +887,12 @@ impl<V: UrVariant<MAX>, const MAX: usize> UrDriver<V, MAX> {
                 .map_err(ArmError::Fault)?;
         }
 
+        let controller = super::primary::read_kinematics(&self.options.host, self.options.timeout)
+            .map_err(|_| {
+                ArmError::Fault("UR primary interface: no kinematics to check the robot type")
+            })?;
+        Self::check_robot_type(controller.robot_type)?;
+
         let inputs = input_names();
         let outputs = output_names();
         let in_refs: Vec<&str> = inputs.iter().map(String::as_str).collect();
@@ -995,7 +1001,19 @@ impl<V: UrVariant<MAX>, const MAX: usize> UrDriver<V, MAX> {
             self.send_config(block::PAYLOAD_TCP_GRAVITY, &b)?;
         }
         self.check_model()?;
-        self.check_calibration()
+        self.check_calibration(&controller)
+    }
+
+    fn check_robot_type(robot_type: Option<(i32, i32)>) -> Result<(), ArmError> {
+        match robot_type {
+            Some(actual) if actual == V::ROBOT_TYPE => Ok(()),
+            Some(_) => Err(ArmError::Fault(
+                "UR controller robot type does not match the plugin (wrong plugin for this arm?)",
+            )),
+            None => Err(ArmError::Fault(
+                "UR primary interface: controller robot type unavailable",
+            )),
+        }
     }
 
     /// The arm must be the one the model file names (`[identity] serial`),
@@ -1033,14 +1051,15 @@ impl<V: UrVariant<MAX>, const MAX: usize> UrDriver<V, MAX> {
     /// An installed calibration (e.g. from a saved model file) must be the
     /// controller's own DH table: the two flange poses must agree at a few
     /// configurations. Recalibrating the arm requires saving its model again.
-    fn check_calibration(&mut self) -> Result<(), ArmError> {
+    fn check_calibration(
+        &mut self,
+        k: &super::primary::ControllerKinematics,
+    ) -> Result<(), ArmError> {
         const MAX_POSITION_M: f64 = 1e-5;
         const MAX_ANGLE_RAD: f64 = 1e-5;
         if self.arm.calibration().is_none() {
             return Ok(());
         }
-        let k = super::primary::read_kinematics(&self.options.host, self.options.timeout)
-            .map_err(|_| ArmError::Fault("UR primary interface: no kinematics to check the calibration"))?;
         let rows: [DhRow; DOF] =
             core::array::from_fn(|i| DhRow::new(k.a[i], k.alpha[i], k.d[i], k.theta[i]));
         let controller = KinematicChain::<DOF>::from_dh(DhConvention::Standard, &rows)
@@ -1872,6 +1891,22 @@ fn ur_pose_gap(a: &[f64; 6], b: &[f64; 6]) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controller_robot_type_must_match_each_variant() {
+        use crate::drivers::ur3e::driver::Ur3eDriver;
+        use crate::drivers::ur5::driver::{Ur5Driver, Ur5RobotiqDriver};
+
+        assert!(Ur5Driver::check_robot_type(Some((1, 3))).is_ok());
+        assert!(Ur5RobotiqDriver::check_robot_type(Some((1, 3))).is_ok());
+        assert!(Ur3eDriver::check_robot_type(Some((3, 3))).is_ok());
+        assert!(Ur5Driver::check_robot_type(Some((3, 3))).is_err());
+        assert!(Ur5RobotiqDriver::check_robot_type(Some((3, 3))).is_err());
+        assert!(Ur3eDriver::check_robot_type(Some((1, 3))).is_err());
+        assert!(Ur5Driver::check_robot_type(Some((1, 2))).is_err());
+        assert!(Ur5Driver::check_robot_type(None).is_err());
+        assert!(Ur3eDriver::check_robot_type(None).is_err());
+    }
 
     #[test]
     fn admittance_block_ignores_frame_jitter() {
