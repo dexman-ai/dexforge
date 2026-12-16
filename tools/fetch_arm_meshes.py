@@ -6,7 +6,7 @@ chain's last link, plus the gripper or hand fixed past it) from the OEM's descri
 at a pinned commit, converts them to binary STL (``trimesh``), decimates them
 (quadric error, ``fast-simplification``) to the fewest triangles, from ``MIN_FACES``
 doubling, that stay within ``TOL`` of the original surface, and writes
-``tools/meshes/<arm>/`` with the upstream ``LICENSE`` and a ``README.md``. The output file names are the mesh stems the arm's
+the ``meshes/`` folder of the arm's driver (beside its URDF), with the upstream ``LICENSE`` and a ``README.md``. The output file names are the mesh stems the arm's
 URDF references (so ``visualize_ik`` finds them), or the link name when the URDF has
 no mesh elements (``rizon4``). All of these meshes have a zero origin in the URDF, so
 they are written in the link frame unchanged.
@@ -31,7 +31,15 @@ from pathlib import Path
 import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
-MESH_ROOT = REPO / "tools" / "meshes"
+# arm name -> driver folder; its meshes go in ``meshes/`` beside the arm's URDF
+DRIVER_DIRS = {
+    "piper": "repos/dexforge-agilex/rust/src/drivers/piper",
+    "franka_panda": "repos/dexforge-franka/rust/src/drivers/franka_panda",
+    "rizon4": "repos/dexforge-flexiv/rust/src/drivers/rizon4",
+    "rizon10": "repos/dexforge-flexiv/rust/src/drivers/rizon10",
+    "xarm7": "repos/dexforge-ufactory/rust/src/drivers/xarm7",
+    "z1": "repos/dexforge-unitree/rust/src/drivers/z1",
+}
 MIN_FACES = 2000
 TOL = 1e-3  # m: allowed surface deviation beyond the sampling noise
 _SAMPLES = 20000
@@ -46,6 +54,7 @@ class Source:
     spdx: str
     files: dict  # output stem -> path in the repo
     note: str = ""
+    scaled: frozenset = frozenset()  # stems the URDF scales; their raw size is not metres
 
 
 def _seq(fmt: str, names) -> dict:
@@ -80,8 +89,11 @@ ARMS = {
     "rizon10": Source(
         "Flexiv", "flexivrobotics/flexiv_description", "4345ffdffafdd09444564be620d6a577abf906f8",
         "LICENSE", "Apache-2.0",
-        _seq("meshes/Rizon10/visual/{}.obj", [f"link{i}" for i in range(8)]),
-        "The visual meshes are used: the collision meshes are coarse hulls.",
+        {**_seq("meshes/Rizon10/visual/{}.obj", [f"link{i}" for i in range(8)]),
+         "ring": "meshes/Rizon10/visual/ring.obj"},
+        "The visual meshes are used: the collision meshes are coarse hulls. `ring` is the "
+        "unit ring that `rizon10.urdf` scales per joint.",
+        scaled=frozenset({"ring"}),
     ),
     "xarm7": Source(
         "UFACTORY", "xArm-Developer/xarm_ros", "64ee0e91d4f2cc38b69c6650f0328d7fc7e494af",
@@ -140,7 +152,7 @@ def _simplify(mesh):
 def fetch(name: str, src: Source) -> None:
     import trimesh
 
-    out_dir = MESH_ROOT / name
+    out_dir = REPO / DRIVER_DIRS[name] / "meshes"
     out_dir.mkdir(parents=True, exist_ok=True)
     for old in out_dir.glob("*.stl"):
         old.unlink()
@@ -149,7 +161,7 @@ def fetch(name: str, src: Source) -> None:
         ext = Path(path).suffix.lower().lstrip(".")
         mesh = trimesh.load(io.BytesIO(_raw(src, path)), file_type=ext, force="mesh", process=False)
         size = float(np.max(mesh.extents))
-        if not 0.02 < size < 1.0:
+        if stem not in src.scaled and not 0.02 < size < 1.0:
             raise SystemExit(f"{name}/{path}: extent {size:.3g}, not metres?")
         n_in = len(mesh.faces)
         mesh, dev = _simplify(mesh)

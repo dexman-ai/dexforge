@@ -8,12 +8,12 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="tools/meshes/ur5/base.stl"/>
+        <mesh filename="meshes/base.stl"/>
       </geometry>
     </visual>
     <collision>
       <geometry>
-        <mesh filename="tools/meshes/ur5/base.stl"/>
+        <mesh filename="meshes/base.stl"/>
       </geometry>
     </collision>
   </link>
@@ -25,12 +25,12 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="tools/meshes/ur5/shoulder.stl"/>
+        <mesh filename="meshes/shoulder.stl"/>
       </geometry>
     </visual>
     <collision>
       <geometry>
-        <mesh filename="tools/meshes/ur5/shoulder.stl"/>
+        <mesh filename="meshes/shoulder.stl"/>
       </geometry>
     </collision>
   </link>
@@ -42,12 +42,12 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="tools/meshes/ur5/upperarm.stl"/>
+        <mesh filename="meshes/upperarm.stl"/>
       </geometry>
     </visual>
     <collision>
       <geometry>
-        <mesh filename="tools/meshes/ur5/upperarm.stl"/>
+        <mesh filename="meshes/upperarm.stl"/>
       </geometry>
     </collision>
   </link>
@@ -59,12 +59,12 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="tools/meshes/ur5/forearm.stl"/>
+        <mesh filename="meshes/forearm.stl"/>
       </geometry>
     </visual>
     <collision>
       <geometry>
-        <mesh filename="tools/meshes/ur5/forearm.stl"/>
+        <mesh filename="meshes/forearm.stl"/>
       </geometry>
     </collision>
   </link>
@@ -76,12 +76,12 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="tools/meshes/ur5/wrist1.stl"/>
+        <mesh filename="meshes/wrist1.stl"/>
       </geometry>
     </visual>
     <collision>
       <geometry>
-        <mesh filename="tools/meshes/ur5/wrist1.stl"/>
+        <mesh filename="meshes/wrist1.stl"/>
       </geometry>
     </collision>
   </link>
@@ -93,12 +93,12 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="tools/meshes/ur5/wrist2.stl"/>
+        <mesh filename="meshes/wrist2.stl"/>
       </geometry>
     </visual>
     <collision>
       <geometry>
-        <mesh filename="tools/meshes/ur5/wrist2.stl"/>
+        <mesh filename="meshes/wrist2.stl"/>
       </geometry>
     </collision>
   </link>
@@ -110,12 +110,12 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="tools/meshes/ur5/wrist3.stl"/>
+        <mesh filename="meshes/wrist3.stl"/>
       </geometry>
     </visual>
     <collision>
       <geometry>
-        <mesh filename="tools/meshes/ur5/wrist3.stl"/>
+        <mesh filename="meshes/wrist3.stl"/>
       </geometry>
     </collision>
   </link>

@@ -16,16 +16,16 @@ The kinematic and inertial models in `repos/*/rust/src/drivers/*/*.urdf` derive 
 | :--- | :--- | :--- |
 | `franka_panda` | franka_description (frankarobotics) | Apache-2.0 |
 | `ur5` | Universal_Robots_ROS2_Description (UniversalRobots) | BSD-3-Clause |
-| `ur3e` | Universal_Robots_ROS2_Description (UniversalRobots), `ur_type:=ur3e`; meshes in `tools/meshes/ur3e/` | BSD-3-Clause |
+| `ur3e` | Universal_Robots_ROS2_Description (UniversalRobots), `ur_type:=ur3e`; meshes in `repos/dexforge-ur/rust/src/drivers/ur3e/meshes/` | BSD-3-Clause |
 | `z1` | unitree_ros | BSD-3-Clause |
 | `piper` | piper_ros (agilexrobotics) | MIT |
 | `rizon4`, `rizon10` | flexiv_description (flexivrobotics) | Apache-2.0 |
 | `xarm7` | xArm-Developer/xarm_ros (UFACTORY, Copyright 2018) | BSD-3-Clause |
-| `so101` | SO-ARM100 (TheRobotStudio), `Simulation/SO101/so101_new_calib.urdf`; meshes in `tools/meshes/so101/` | Apache-2.0 |
+| `so101` | SO-ARM100 (TheRobotStudio), `Simulation/SO101/so101_new_calib.urdf`; meshes in `repos/dexforge-lerobot/rust/src/so101/meshes/` | Apache-2.0 |
 
 ## Viewer meshes
 
-The link meshes in `tools/meshes/<arm>/` (used by `tools/visualize_ik.py`) come from the same
+The link meshes in each driver's `meshes/` folder (used by `tools/visualize_ik.py`) come from the same
 upstream packages. Each folder carries the upstream `LICENSE` and a `README.md` with the
 source commit and any modification.
 

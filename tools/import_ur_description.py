@@ -5,7 +5,7 @@ Source of truth: Universal Robots' own ROS 2 description
 (https://github.com/UniversalRobots/Universal_Robots_ROS2_Description, BSD-3-Clause).
 Its xacro is expanded for the arm's ``ur_type`` and rewritten into
 ``repos/dexforge-ur/rust/src/drivers/<arm>/<arm>.urdf`` plus one STL per link under
-``tools/meshes/<arm>/``. Everything physical comes from UR: kinematics, link masses,
+``meshes/`` beside the URDF. Everything physical comes from UR: kinematics, link masses,
 centres of mass, inertia tensors, joint limits and meshes. Nothing is taken from MuJoCo
 Menagerie.
 
@@ -74,8 +74,8 @@ ARMS = {"ur5": "ur5e", "ur3e": "ur3e"}
 ARM = "ur5"
 UR_TYPE = ARMS[ARM]
 URDF_OUT = REPO / f"repos/dexforge-ur/rust/src/drivers/{ARM}/{ARM}.urdf"
-MESH_OUT = REPO / f"tools/meshes/{ARM}"
-MESH_REF = f"tools/meshes/{ARM}"  # URDF mesh paths are relative to the repo root
+MESH_OUT = REPO / f"repos/dexforge-ur/rust/src/drivers/{ARM}/meshes"
+MESH_REF = "meshes"  # URDF mesh paths are relative to the URDF
 
 
 def select_arm(arm: str) -> None:
@@ -83,8 +83,8 @@ def select_arm(arm: str) -> None:
     global ARM, UR_TYPE, URDF_OUT, MESH_OUT, MESH_REF
     ARM, UR_TYPE = arm, ARMS[arm]
     URDF_OUT = REPO / f"repos/dexforge-ur/rust/src/drivers/{arm}/{arm}.urdf"
-    MESH_OUT = REPO / f"tools/meshes/{arm}"
-    MESH_REF = f"tools/meshes/{arm}"
+    MESH_OUT = REPO / f"repos/dexforge-ur/rust/src/drivers/{arm}/meshes"
+    MESH_REF = "meshes"
 SNAP_TOL = 1e-9  # largest value change the float-noise snap may make
 
 # (URDF link, mesh stem in UR's meshes/<type>/collision/)
