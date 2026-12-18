@@ -1,0 +1,138 @@
+################################################################
+## rqcontrol.script
+## Runs a control loop for robotiq grippers.
+##
+## dexforge contract v2 changes (spec.md B4), otherwise as hardware-tested
+## in dexware: registers renumbered (inputs int 28-30, outputs int 35-39),
+## integer cmd_timestamp echo, open/closed counts from the manifest
+## (GRIPPER_OPEN_COUNTS / GRIPPER_CLOSED_COUNTS, injected), and the
+## calibration routine runs only on request (command flag bit 1).
+################################################################
+from rqlib import *
+
+GRIPPER_SOCKET = 1
+
+def write_outputs(input_timestamp, actual, target, object, in_motion):
+    write_output_integer_register(OUT_GRIPPER_ACTUAL, actual)
+    write_output_integer_register(OUT_GRIPPER_TARGET, target)
+    write_output_integer_register(OUT_GRIPPER_OBJECT, object)
+    write_output_integer_register(OUT_GRIPPER_IN_MOTION, in_motion)
+    write_output_integer_register(OUT_GRIPPER_CMD_TIMESTAMP_ECHO, input_timestamp)
+end
+
+def rq_start_move(pos, speed, force):
+    socket_set_var("GTO", 0, GRIPPER_SOCKET)
+    socket_set_var("SPE", speed, GRIPPER_SOCKET)
+    socket_set_var("FOR", force, GRIPPER_SOCKET)
+    socket_set_var("POS", pos, GRIPPER_SOCKET)
+    socket_set_var("GTO", 1, GRIPPER_SOCKET)
+end
+
+def rq_stop_move():
+    socket_set_var("GTO", 0, GRIPPER_SOCKET)
+end
+
+def rq_get_state(target, speed):
+    pos = socket_get_var("POS", GRIPPER_SOCKET)
+    gOBJ = socket_send_string("GET OBJ", GRIPPER_SOCKET)
+    bytes = socket_read_byte_list(1, GRIPPER_SOCKET)
+    at_target = 0
+    if target == pos: #bytes[1] == 51
+        at_target=1
+    end
+    has_object = 0
+    if (bytes[1] == 50 or bytes[1] == 49) and  target > pos: # closing
+        has_object=1
+    end
+    in_motion = 0
+    if not(has_object or at_target) and speed != 0:
+        in_motion = 1
+    end
+    return [pos, in_motion, has_object]
+end
+
+thread rq_thread_fn():
+    _open = GRIPPER_OPEN_COUNTS
+    _close = GRIPPER_CLOSED_COUNTS
+    write_output_integer_register(OUT_GRIPPER_OPEN_COUNTS, _open)
+    write_output_integer_register(OUT_GRIPPER_CLOSED_COUNTS, _close)
+    write_output_integer_register(OUT_GRIPPER_CALIBRATED, 0)
+    last_calibrate = floor(read_input_integer_register(IN_CMD_FLAGS) / 2) % 2
+    actual = rq_current_pos()
+    target = actual
+    last_actual = actual
+    last_cmd = [-1,0,0]
+    cmd = last_cmd
+    speed = 0
+    force = 0
+    object = 0
+    in_motion = 0
+    refresh_counter = 0 # number of iterations since last cmd
+    min_refresh = 2 # minimum time (in iterations) before rq_current_pos really returns an updated value. Obtained by trial and error.
+    rq_start_move(255, 0, 0)
+    while True:
+        input_timestamp = read_input_integer_register(IN_CMD_TIMESTAMP)
+        cmd = [read_input_integer_register(IN_GRIPPER_POSITION), read_input_integer_register(IN_GRIPPER_SPEED), read_input_integer_register(IN_GRIPPER_FORCE)]
+
+        # calibration on request (command flag bit 1, 0 -> 1 edge)
+        calibrate = floor(read_input_integer_register(IN_CMD_FLAGS) / 2) % 2
+        if calibrate == 1 and last_calibrate == 0:
+            # open then close the gripper to calibrate
+            rq_open_and_wait()
+            _open = rq_current_pos()
+            rq_close_and_wait()
+            _close = rq_current_pos()
+            write_output_integer_register(OUT_GRIPPER_OPEN_COUNTS, _open)
+            write_output_integer_register(OUT_GRIPPER_CLOSED_COUNTS, _close)
+            write_output_integer_register(OUT_GRIPPER_CALIBRATED, 1)
+            actual = _close
+            target = _close
+            last_cmd = [-2,0,0] # re-apply the current command
+        elif calibrate == 0:
+            write_output_integer_register(OUT_GRIPPER_CALIBRATED, 0)
+        end
+        last_calibrate = calibrate
+
+        if refresh_counter >= min_refresh:
+            state = rq_get_state(target, speed)
+            actual = state[0]
+            in_motion = state[1]
+            object = state[2]
+            refresh_counter = 0
+        end
+        refresh_counter = refresh_counter + 1
+        
+        if cmd != last_cmd:
+            refresh_counter = 0
+            in_motion = 1
+            if cmd[0] >= 0:
+                # absolute position move to specified width
+                target = cmd[0]
+                speed = cmd[1]
+                force = cmd[2]
+            elif cmd[1] > 0:
+                # speed move (open)
+                target = _open
+                speed = cmd[1]
+                force = cmd[2]
+            elif cmd[1] < 0:
+                # speed move (close)
+                target = _close
+                speed = -cmd[1]
+                force = cmd[2]
+            else:
+                target = actual
+                speed = 0
+                force = 0
+                rq_stop_move()
+                in_motion = 0
+            end
+            if target != actual:
+                rq_start_move(target, speed, force)
+            end
+        end
+
+        write_outputs(input_timestamp, actual, target, object, in_motion)
+        last_cmd = cmd
+    end
+end

@@ -24,5 +24,3 @@ dist/
 **/.DS_Store
 
 
-# MuJoCo writes this next to wherever it runs
-MUJOCO_LOG.TXT

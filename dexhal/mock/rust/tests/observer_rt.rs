@@ -98,7 +98,7 @@ fn step_free_torque_does_not_allocate() {
 
     let mut tick = |driver: &mut MockDriver<_, 6, 1>, t: usize| {
         let (q, qd, qdd, q_cmd) = trajectory(t);
-        driver.read_state(&mut state).unwrap();
+        assert_eq!(driver.read_states(&mut state, 0.0), Ok(1));
         // None only while warming up after a reset.
         if let Some(tau) = driver.step_free_torque(&state, &q, &qd, &qdd, Some(&q_cmd)) {
             assert!(tau[..DOF].iter().all(|v| v.is_finite()));

@@ -2,12 +2,14 @@
 //!
 //! * Common math, used by the drivers and by the contract layer:
 //!   [`ssik_core`], [`kinematics`], [`postprocess`], [`tolerances`],
-//!   [`spatial`], [`payload`], [`chain`], [`identify`], [`torque_observer`].
+//!   [`spatial`], [`payload`], [`chain`], [`identify`], [`torque_observer`],
+//!   [`clock_sync`].
 //! * The contract: [`model`] (what a driver implements), [`arm`] (one
 //!   physical arm) and [`contract`] (what a kernel sees).
 
 pub mod arm;
 pub mod chain;
+pub mod clock_sync;
 pub mod closed_form;
 pub mod contract;
 pub mod identify;

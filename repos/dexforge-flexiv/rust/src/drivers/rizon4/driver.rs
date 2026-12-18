@@ -43,11 +43,15 @@ impl ArmDriver for Rizon4Driver {
         Err(ArmError::NotSupported)
     }
 
-    fn read_state(&mut self, state_buffer: &mut [f64]) -> Result<(), ArmError> {
-        if state_buffer.len() < self.manifest.state_len() {
+    fn read_states(&mut self, buffer: &mut [f64], _deadline: f64) -> Result<usize, ArmError> {
+        if buffer.len() < self.manifest.state_len() {
             return Err(ArmError::BufferTooSmall);
         }
-        // TODO(agent): fill a `CoreState` from the OEM state and `write_to` the buffer.
+        // TODO(agent): drain every sample pending in the transport, oldest first,
+        // into consecutive `state_len` records (fill a `CoreState` and `write_to`
+        // each); return the count. Block only until `deadline` (host clock; 0 is
+        // non-blocking) when nothing is pending, then `ArmError::Timeout`. No
+        // threads or timers in the driver.
         Err(ArmError::NotSupported)
     }
 
@@ -65,6 +69,20 @@ impl ArmDriver for Rizon4Driver {
 
     fn arm_mut(&mut self) -> &mut dyn ArmMath {
         &mut self.arm
+    }
+}
+
+/// Run-time loading: `plugins/rizon4` exports this driver from a `cdylib`
+/// (`dexhal_plugin::export_plugin!`). The driver takes no configuration yet,
+/// so the config blob is ignored.
+#[cfg(feature = "plugin")]
+impl dexhal_plugin::PluginDriver for Rizon4Driver {
+    fn create(_config: &[u8], _clock: dexhal::math::HostClock) -> Result<Self, ArmError> {
+        Self::new().map_err(|_| ArmError::Fault("rizon4 manifest is invalid"))
+    }
+
+    fn create_math(_config: &[u8]) -> Result<std::boxed::Box<dyn ArmMath>, ArmError> {
+        Ok(std::boxed::Box::new(Arm::<Rizon4, DOF, MAX_SOLUTIONS>::new()))
     }
 }
 

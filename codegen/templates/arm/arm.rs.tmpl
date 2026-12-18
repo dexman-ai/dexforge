@@ -62,13 +62,13 @@ impl ArmModel<DOF, MAX_SOLUTIONS> for {{struct_name}} {
 
     #[inline]
     fn flange_fk(q: &[f64; DOF]) -> Pose {
-        let t = generated_kinematics::fk(q);
+        let t = generated_dynamics::fk(q);
         Pose::from_fn(|r, c| t[r][c])
     }
 
     #[inline]
     fn flange_jacobian(q: &[f64; DOF]) -> [[f64; DOF]; 6] {
-        generated_kinematics::jacobian(q)
+        generated_dynamics::jacobian(q)
     }
 
     #[inline]

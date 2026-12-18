@@ -81,13 +81,13 @@
     <visual name="shell">
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/visual/link0.obj"/>
+        <mesh filename="meshes/link0.stl"/>
       </geometry>
     </visual>
     <collision name="convex_mesh">
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/collision/link0.stl"/>
+        <mesh filename="meshes/link0.stl"/>
       </geometry>
     </collision>
     <workspace>
@@ -106,19 +106,19 @@
     <visual name="shell">
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/visual/link1.obj"/>
+        <mesh filename="meshes/link1.stl"/>
       </geometry>
     </visual>
     <visual name="ring">
       <origin rpy="0 0 0" xyz="0 0 -0.0025"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/visual/ring.obj" scale="0.079 0.079 0.002"/>
+              <mesh filename="meshes/ring.stl" scale="0.079 0.079 0.002"/>
       </geometry>
     </visual>
     <collision name="convex_mesh">
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/collision/link1.stl"/>
+        <mesh filename="meshes/link1.stl"/>
       </geometry>
     </collision>
   </link>
@@ -131,19 +131,19 @@
     <visual name="shell">
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/visual/link2.obj"/>
+        <mesh filename="meshes/link2.stl"/>
       </geometry>
     </visual>
     <visual name="ring">
       <origin rpy="1.5707963 0 0" xyz="0 -0.0025 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/visual/ring.obj" scale="0.079 0.079 0.002"/>
+              <mesh filename="meshes/ring.stl" scale="0.079 0.079 0.002"/>
       </geometry>
     </visual>
     <collision name="convex_mesh">
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/collision/link2.stl"/>
+        <mesh filename="meshes/link2.stl"/>
       </geometry>
     </collision>
   </link>
@@ -156,19 +156,19 @@
     <visual name="shell">
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/visual/link3.obj"/>
+        <mesh filename="meshes/link3.stl"/>
       </geometry>
     </visual>
     <visual name="ring">
       <origin rpy="0 0 0" xyz="0 0 -0.0025"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/visual/ring.obj" scale="0.062 0.062 0.002"/>
+              <mesh filename="meshes/ring.stl" scale="0.062 0.062 0.002"/>
       </geometry>
     </visual>
     <collision name="convex_mesh">
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/collision/link3.stl"/>
+        <mesh filename="meshes/link3.stl"/>
       </geometry>
     </collision>
   </link>
@@ -181,19 +181,19 @@
     <visual name="shell">
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/visual/link4.obj"/>
+        <mesh filename="meshes/link4.stl"/>
       </geometry>
     </visual>
     <visual name="ring">
       <origin rpy="1.5707963 0 0" xyz="0 -0.0025 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/visual/ring.obj" scale="0.062 0.062 0.002"/>
+              <mesh filename="meshes/ring.stl" scale="0.062 0.062 0.002"/>
       </geometry>
     </visual>
     <collision name="convex_mesh">
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/collision/link4.stl"/>
+        <mesh filename="meshes/link4.stl"/>
       </geometry>
     </collision>
   </link>
@@ -206,19 +206,19 @@
     <visual name="shell">
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/visual/link5.obj"/>
+        <mesh filename="meshes/link5.stl"/>
       </geometry>
     </visual>
     <visual name="ring">
       <origin rpy="0 0 0" xyz="0 0 -0.0025"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/visual/ring.obj" scale="0.051 0.051 0.002"/>
+                <mesh filename="meshes/ring.stl" scale="0.051 0.051 0.002"/>
       </geometry>
     </visual>
     <collision name="convex_mesh">
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/collision/link5.stl"/>
+        <mesh filename="meshes/link5.stl"/>
       </geometry>
     </collision>
   </link>
@@ -231,19 +231,19 @@
     <visual name="shell">
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/visual/link6.obj"/>
+        <mesh filename="meshes/link6.stl"/>
       </geometry>
     </visual>
     <visual name="ring">
       <origin rpy="1.5707963 0 0" xyz="0 -0.0025 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/visual/ring.obj" scale="0.051 0.051 0.002"/>
+              <mesh filename="meshes/ring.stl" scale="0.051 0.051 0.002"/>
       </geometry>
     </visual>
     <collision name="convex_mesh">
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/collision/link6.stl"/>
+        <mesh filename="meshes/link6.stl"/>
       </geometry>
     </collision>
   </link>
@@ -256,19 +256,19 @@
     <visual name="shell">
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/visual/link7.obj"/>
+        <mesh filename="meshes/link7.stl"/>
       </geometry>
     </visual>
     <visual name="ring">
       <origin rpy="0 0 0" xyz="0 0 -0.0025"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/visual/ring.obj" scale="0.051 0.051 0.002"/>
+                <mesh filename="meshes/ring.stl" scale="0.051 0.051 0.002"/>
       </geometry>
     </visual>
     <collision name="convex_mesh">
       <origin rpy="0 0 0" xyz="0 0 0"/>
       <geometry>
-        <mesh filename="package://flexiv_description/meshes/Rizon10/collision/link7.stl"/>
+        <mesh filename="meshes/link7.stl"/>
       </geometry>
     </collision>
   </link>

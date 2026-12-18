@@ -29,11 +29,13 @@ use crate::math::payload::{
     payload_inverse_dynamics, Payload,
 };
 use crate::math::contract::WrenchFrame;
-use crate::math::postprocess::{nearest_to_seed, q_close, within_limits};
+use crate::math::postprocess::{
+    nearest_travel_to_seed, q_close, unwrap_to_seed, within_limits,
+};
 use crate::math::spatial::{
     jacobian_in_frame, pose_rotation, pseudo_inverse, tcp_jacobian, wrench_tool_to_base,
 };
-use crate::math::ssik_core::{add3, cross3, mat3_vec, norm3, wrap_to_pi};
+use crate::math::ssik_core::{add3, cross3, mat3_vec, norm3};
 use crate::math::tolerances::TolerancePolicy;
 use crate::math::torque_observer::{LstmObserver, ObserverMode};
 
@@ -371,7 +373,7 @@ impl<A: ArmModel<DOF, MAX>, const DOF: usize, const MAX: usize> Arm<A, DOF, MAX>
     }
 
     /// Every inverse-kinematics solution placing the TCP at `tcp_target`,
-    /// sorted nearest-first to `q_seed` when one is given.
+    /// sorted by joint travel from `q_seed` when one is given (see below).
     ///
     /// Never exits early: the driver's [`ArmModel::flange_all`] enumerates
     /// the full set. This method retargets the TCP to the flange. With a
@@ -379,12 +381,50 @@ impl<A: ArmModel<DOF, MAX>, const DOF: usize, const MAX: usize> Arm<A, DOF, MAX>
     /// calibrated chain ([`KinematicChain::refine_ik`]), re-verified against
     /// `policy.subproblem_numerical`, re-checked against
     /// [`ArmModel::JOINT_LIMITS`] if `respect_limits`, and de-duplicated with
-    /// `policy.subproblem_dedup`, then re-sorted nearest-first to `q_seed`
-    /// (the polish moves each solution, so the nominal order may not hold
-    /// after it). A target reachable
+    /// `policy.subproblem_dedup`. A target reachable
     /// only by the calibrated geometry (within a millimetre of the workspace
     /// boundary) has no nominal solution to start from and yields none.
+    ///
+    /// With a seed, each joint of every solution is then moved to the 2π
+    /// turn nearest the seed when [`ArmModel::JOINT_LIMITS`] allow (as in
+    /// [`ik_one`](Self::ik_one)), and the solutions are sorted by the
+    /// joint travel from the seed (where a limit blocks that move, the joint
+    /// really travels the long way). This runs after the calibration polish,
+    /// which can break the driver's order. So the first solution is the one
+    /// that moves the arm least, and never turns a joint by ~2π needlessly.
     pub fn ik_all(
+        &self,
+        tcp_target: &Pose,
+        q_seed: Option<&[f64; DOF]>,
+        respect_limits: bool,
+        allow_refinement: bool,
+        policy: TolerancePolicy,
+        refinement_max_iters: usize,
+    ) -> [Option<[f64; DOF]>; MAX] {
+        let mut out = self.ik_all_raw(
+            tcp_target,
+            q_seed,
+            respect_limits,
+            allow_refinement,
+            policy,
+            refinement_max_iters,
+        );
+        if let Some(seed) = q_seed {
+            let mut sols = [[0.0; DOF]; MAX];
+            let mut n = 0;
+            for q in out.iter().flatten() {
+                sols[n] = *q;
+                n += 1;
+            }
+            nearest_travel_to_seed(&mut sols, n, seed, &A::JOINT_LIMITS);
+            for (slot, q) in out.iter_mut().zip(&sols[..n]) {
+                *slot = Some(*q);
+            }
+        }
+        out
+    }
+
+    fn ik_all_raw(
         &self,
         tcp_target: &Pose,
         q_seed: Option<&[f64; DOF]>,
@@ -432,10 +472,6 @@ impl<A: ArmModel<DOF, MAX>, const DOF: usize, const MAX: usize> Arm<A, DOF, MAX>
                 kept[n] = q;
                 n += 1;
             }
-        }
-        // The polish moves every solution, so the nominal order can break.
-        if let Some(seed) = q_seed {
-            nearest_to_seed(&mut kept, n, seed);
         }
         let mut out = [None; MAX];
         for (slot, q) in out.iter_mut().zip(&kept[..n]) {
@@ -485,11 +521,8 @@ impl<A: ArmModel<DOF, MAX>, const DOF: usize, const MAX: usize> Arm<A, DOF, MAX>
                 return None;
             }
         }
+        unwrap_to_seed(&mut q, q_seed, &A::JOINT_LIMITS);
         for i in 0..DOF {
-            let near = q_seed[i] + wrap_to_pi(q[i] - q_seed[i]);
-            if A::JOINT_LIMITS[i].is_none_or(|(lo, hi)| near >= lo && near <= hi) {
-                q[i] = near;
-            }
             let max_step = if lock == Some(i) {
                 self.ik_max_joint_step.min(IK_LOCK_MAX_STEP)
             } else {
@@ -714,6 +747,7 @@ mod tests {
     use super::*;
     use crate::math::chain::pose_from_xyz_quat;
     use crate::math::postprocess::wrap_distance;
+    use crate::math::ssik_core::wrap_to_pi;
     use crate::math::testing::{calibrated_chain, sample_q, SixR};
     use core::f64::consts::PI;
 
@@ -911,7 +945,7 @@ mod tests {
     }
 
     #[test]
-    fn calibrated_ik_all_is_sorted_nearest_first_after_the_polish() {
+    fn calibrated_ik_all_is_sorted_by_travel_after_the_polish() {
         let mut arm = Arm::<FarFirst, 6, 2>::new();
         arm.set_calibration(calibrated_chain()).unwrap();
         let q_true = [0.5, -1.0, 1.2, -0.7, 0.9, -1.0];
@@ -1067,10 +1101,12 @@ mod tests {
         let target = arm.fk(&q_true);
         let policy = TolerancePolicy::DEFAULT;
 
-        // Without limits all three polish onto the same solution modulo 2π.
+        // Without limits all three polish onto the same solution modulo 2π,
+        // returned on the seed's turn.
         let all = arm.ik_all(&target, Some(&q_true), false, true, policy, 15);
         assert_eq!(all.iter().flatten().count(), 1);
-        assert!((all[0].unwrap()[0] - q_true[0] - TWO_PI).abs() < 1e-6);
+        assert!(q_close(&all[0].unwrap(), &q_true, 1e-6));
+        assert!((all[0].unwrap()[0] - q_true[0]).abs() < 1e-6);
 
         // With limits the first nominal solution is dropped after the polish;
         // `ik_one` must still find the in-limit one.
@@ -1136,6 +1172,26 @@ mod tests {
         assert!(arm
             .ik_one(&far, &q_true, IkKind::Fast, TolerancePolicy::DEFAULT)
             .is_none());
+    }
+
+    #[test]
+    fn ik_all_returns_solutions_on_the_seed_turn() {
+        let arm = Arm::<SixR, 6, 1>::new();
+        let q_true = [0.5, -1.0, 1.2, -0.7, 0.9, -1.0];
+        let target = arm.fk(&q_true);
+        let mut seed = q_true;
+        seed[4] -= TWO_PI; // inside joint 4's (-2π, 2π) limit
+        seed[5] += 3.0 * TWO_PI; // joint 5 is unlimited
+        for respect_limits in [true, false] {
+            let all = arm.ik_all(&target, Some(&seed), respect_limits, true, TolerancePolicy::DEFAULT, 15);
+            let q = all[0].expect("solution");
+            for i in 0..6 {
+                assert!((q[i] - seed[i]).abs() < 1e-6, "joint {i}: {} vs {}", q[i], seed[i]);
+            }
+        }
+        // Without a seed the solver's own turn is kept.
+        let q = arm.ik_all(&target, None, true, true, TolerancePolicy::DEFAULT, 15)[0].unwrap();
+        assert!((q[4] - q_true[4]).abs() < 1e-6);
     }
 
     #[test]

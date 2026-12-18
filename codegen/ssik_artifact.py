@@ -62,6 +62,9 @@ class Family:
     baked_files: Tuple[str, ...] = ()
     alternates: Tuple[str, ...] = ()
     note: str = ""
+    # Codegen scripts directory relative to the OEM ``drivers/`` dir when the
+    # family shares one copy across arms; default is ``<reference_arm>/codegen``.
+    codegen_dir: str = ""
 
 
 FAMILIES = {
@@ -74,6 +77,16 @@ FAMILIES = {
         max_solutions=16,
         generate_code=False,
         alternates=("z1",),
+        note=(
+            "No generator: the ikgeo.three_parallel _solve_algebraic block is "
+            "~50 lines of straight-line code, hand-translated into Rust. UR arms "
+            "share repos/dexforge-ur/rust/src/drivers/ur_common.rs: diff the new "
+            "artifact's _solve_algebraic against ur5_ik.py and, if only literals "
+            "differ, give the arm's ik_solver.rs a `const MODEL` read off its "
+            "artifact (no generate_code.py, no per-arm solver copy). Snap and "
+            "fold rounding residue by hand; the reference dataset is the only "
+            "check. See the module docs of ur_common.rs."
+        ),
     ),
     "general_6r": Family(
         key="general_6r",
@@ -106,6 +119,7 @@ FAMILIES = {
         generate_code=True,
         baked_files=("consts.rs", "pq.rs"),
         alternates=("rizon10",),
+        codegen_dir="rizon_codegen",
     ),
     "srs": Family(
         key="srs",
@@ -208,6 +222,7 @@ class ArtifactInfo:
     reference_arm: str
     reference_repo: str
     reference_driver_dir: str
+    reference_codegen_dir: str
     generate_code: bool
     baked_files: List[str]
     alternates: List[str]
@@ -238,6 +253,9 @@ def inspect_artifact(artifact: str | Path, arm: Optional[str] = None) -> Artifac
     stem = Path(str(artifact)).stem
     arm = arm or stem.removesuffix("_ik")
     ref_dir = f"{family.reference_repo}/rust/src/drivers/{family.reference_arm}"
+    ref_codegen = (
+        f"{family.reference_repo}/rust/src/drivers/{family.codegen_dir}" if family.codegen_dir else f"{ref_dir}/codegen"
+    )
     return ArtifactInfo(
         arm=arm,
         artifact=str(artifact),
@@ -254,6 +272,7 @@ def inspect_artifact(artifact: str | Path, arm: Optional[str] = None) -> Artifac
         reference_arm=family.reference_arm,
         reference_repo=family.reference_repo,
         reference_driver_dir=ref_dir,
+        reference_codegen_dir=ref_codegen,
         generate_code=family.generate_code,
         baked_files=list(family.baked_files),
         alternates=list(family.alternates),

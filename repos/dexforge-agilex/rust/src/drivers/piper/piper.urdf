@@ -7,7 +7,7 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/base_link.STL"/>
+        <mesh         filename="meshes/base_link.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
       <material name="">
@@ -16,7 +16,7 @@
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/base_link.STL"/>
+        <mesh         filename="meshes/base_link.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
     </collision>
@@ -29,7 +29,7 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/link1.STL"/>
+        <mesh         filename="meshes/link1.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
       <material name="">
@@ -38,7 +38,7 @@
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/link1.STL"/>
+        <mesh         filename="meshes/link1.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
     </collision>
@@ -51,7 +51,7 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/link2.STL"/>
+        <mesh         filename="meshes/link2.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
       <material name="">
@@ -60,7 +60,7 @@
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/link2.STL"/>
+        <mesh         filename="meshes/link2.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
     </collision>
@@ -73,7 +73,7 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/link3.STL"/>
+        <mesh         filename="meshes/link3.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
       <material name="">
@@ -82,7 +82,7 @@
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/link3.STL"/>
+        <mesh         filename="meshes/link3.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
     </collision>
@@ -95,7 +95,7 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/link4.STL"/>
+        <mesh         filename="meshes/link4.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
       <material name="">
@@ -104,7 +104,7 @@
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/link4.STL"/>
+        <mesh         filename="meshes/link4.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
     </collision>
@@ -117,7 +117,7 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/link5.STL"/>
+        <mesh         filename="meshes/link5.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
       <material name="">
@@ -126,7 +126,7 @@
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/link5.STL"/>
+        <mesh         filename="meshes/link5.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
     </collision>
@@ -139,7 +139,7 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/link6.STL"/>
+        <mesh         filename="meshes/link6.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
       <material name="">
@@ -148,7 +148,7 @@
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/link6.STL"/>
+        <mesh         filename="meshes/link6.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
     </collision>
@@ -161,7 +161,7 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/gripper_base.STL"/>
+        <mesh         filename="meshes/gripper_base.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
       <material name="">
@@ -170,7 +170,7 @@
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/gripper_base.STL"/>
+        <mesh         filename="meshes/gripper_base.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
     </collision>
@@ -183,7 +183,7 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/link7.STL"/>
+        <mesh         filename="meshes/link7.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
       <material name="">
@@ -192,7 +192,7 @@
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/link7.STL"/>
+        <mesh         filename="meshes/link7.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
     </collision>
@@ -205,7 +205,7 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/link8.STL"/>
+        <mesh         filename="meshes/link8.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
       <material name="">
@@ -214,7 +214,7 @@
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/Piper_ros/src/piper_description/meshes/link8.STL"/>
+        <mesh         filename="meshes/link8.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 0.0"/>
     </collision>

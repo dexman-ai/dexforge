@@ -20,7 +20,7 @@
 //! // In a driver: include_str!("../manifest.yaml")
 //! static MANIFEST: &str = "
 //! driver: demo
-//! version: \"0.4\"
+//! version: \"0.5\"
 //! control_freq_hz: 500
 //! control_modes: [joint_pos, joint_vel]
 //! latency:
@@ -51,6 +51,8 @@
 //! | `realtime` | no | Needs a real-time thread (default `false`) |
 //! | `latency.state_staleness_cycles`, `latency.command_dispatch_cycles` | yes | Delays in control cycles |
 //! | `latency.hardware_watchdog_ms` | no | Timeout of the hardware command-stream watchdog armed in `connect` (`NAN` when omitted: none) |
+//! | `latency.timing` | no | `kernel_clock` (default) or `state_paced`: which loop the kernel runs (see [`Timing`]) |
+//! | `latency.max_batch` | no | Records the kernel's `read_states` buffer holds (default 32, at least 1) |
 //! | `limits.velocity`, `limits.acceleration`, `limits.effort` | yes | One positive finite value per joint (rad/s, rad/s², N·m) |
 //! | `limits.jerk` | no | One positive finite value per joint (rad/s³); `NAN` when omitted so the kernel applies its ramp-time fallback |
 //! | `limits.position_min`, `limits.position_max` | no | Override [`ArmModel::JOINT_LIMITS`] (rad) |
@@ -109,6 +111,24 @@ pub enum DynamicsSource {
     /// the [`ArmModel`] where available.
     Learned,
 }
+
+/// Which loop the kernel runs for an arm (`latency.timing`). Drivers never
+/// run threads or timers; the kernel owns timing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Timing {
+    /// The hardware acts on commands on arrival (`kernel_clock`, default):
+    /// the kernel runs its own timer at `control_freq_hz` and drains
+    /// `read_states` non-blocking.
+    #[default]
+    KernelClock,
+    /// The controller samples commands on a fixed cycle (`state_paced`): the
+    /// kernel blocks in `read_states` and ticks on each sample, so exactly
+    /// one command reaches each controller cycle.
+    StatePaced,
+}
+
+/// Default of [`ArmManifest::max_batch`].
+pub const DEFAULT_MAX_BATCH: u32 = 32;
 
 /// One field of the driver-specific tail following [`CoreState`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,10 +322,17 @@ pub struct ArmManifest {
     pub active_dof_count: u8,
     /// Layout of the state tail following [`CoreState`].
     pub aux: AuxSchema,
-    /// Cycles between the hardware sampling its state and `read_state` returning.
+    /// Cycles between the hardware sampling its state and `read_states`
+    /// returning it.
     pub state_staleness_cycles: u32,
     /// Cycles between `write_command` returning and the hardware acting.
     pub command_dispatch_cycles: u32,
+    /// Which loop the kernel runs (`latency.timing`).
+    pub timing: Timing,
+    /// Records the kernel's `read_states` buffer holds (`latency.max_batch`,
+    /// at least 1). The kernel reads again while a call fills the buffer, so
+    /// this sizes one call, not the transport queue.
+    pub max_batch: u32,
     /// Timeout (ms) of the hardware's own command-stream watchdog, armed in
     /// `connect`; `NAN` when the hardware has none. The driver never runs a
     /// software watchdog: if the kernel stops calling `write_command`, only
@@ -429,6 +456,8 @@ impl ArmManifest {
             aux: AuxSchema::EMPTY,
             state_staleness_cycles: 0,
             command_dispatch_cycles: 0,
+            timing: Timing::KernelClock,
+            max_batch: DEFAULT_MAX_BATCH,
             hardware_watchdog_ms: f64::NAN,
             has_torque_sensing: false,
             has_wrench_sensing: false,
@@ -719,6 +748,14 @@ fn parse_dynamics_source(s: &str) -> Parsed<DynamicsSource> {
     }
 }
 
+fn parse_timing(s: &str) -> Parsed<Timing> {
+    match unquote(s) {
+        "kernel_clock" => Ok(Timing::KernelClock),
+        "state_paced" => Ok(Timing::StatePaced),
+        _ => Err(ManifestErrorKind::InvalidValue),
+    }
+}
+
 fn parse_modes(s: &str) -> Parsed<u32> {
     let mut modes = 0;
     for item in list_items(s)? {
@@ -869,6 +906,19 @@ impl<const DOF: usize> Parser<DOF> {
             ("latency", "hardware_watchdog_ms") => {
                 mark(&mut self.seen, 32)?;
                 m.hardware_watchdog_ms = parse_positive(value)?;
+                return Ok(());
+            }
+            ("latency", "timing") => {
+                mark(&mut self.seen, 41)?;
+                m.timing = parse_timing(value)?;
+                return Ok(());
+            }
+            ("latency", "max_batch") => {
+                mark(&mut self.seen, 42)?;
+                m.max_batch = parse_u32(value)?;
+                if m.max_batch == 0 {
+                    return Err(ManifestErrorKind::Model(ModelError::NonPositive));
+                }
                 return Ok(());
             }
             ("limits", "jerk") => {
@@ -1253,7 +1303,7 @@ mod tests {
     }
 
     const MINIMAL: &str = "driver: six-r
-version: \"0.4\"
+version: \"0.5\"
 control_freq_hz: 250
 control_modes: [joint_pos]
 latency:
@@ -1294,6 +1344,26 @@ limits:
         let raw = [1.5; MAX_DOF];
         assert_eq!(m.link_torques(&raw), raw);
         assert!(!m.native_gravity_compensation);
+        assert_eq!(m.timing, Timing::KernelClock);
+        assert_eq!(m.max_batch, DEFAULT_MAX_BATCH);
+
+        let paced = "driver: six-r
+version: \"0.5\"
+control_freq_hz: 250
+control_modes: [joint_pos]
+latency:
+  state_staleness_cycles: 0
+  command_dispatch_cycles: 0
+  timing: state_paced
+  max_batch: 8
+limits:
+  velocity: [1, 1, 1, 1, 1, 1]
+  acceleration: [2, 2, 2, 2, 2, 2]
+  effort: [3, 3, 3, 3, 3, 3]
+";
+        let m = ArmManifest::from_text::<SixR, 6, 1>(paced).unwrap();
+        assert_eq!(m.timing, Timing::StatePaced);
+        assert_eq!(m.max_batch, 8);
     }
 
     #[test]
@@ -1301,7 +1371,7 @@ limits:
         use ManifestErrorKind::*;
         assert_eq!(kind(""), (0, MissingKey("driver")));
         assert_eq!(
-            kind("driver: six-r\nversion: \"0.4\"\ncontrol_freq_hz: 250\ncontrol_modes: [joint_pos]\nlatency:\n  state_staleness_cycles: 0\n  command_dispatch_cycles: 0\nlimits:\n  velocity: [1, 1, 1, 1, 1, 1]\n  effort: [3, 3, 3, 3, 3, 3]\n"),
+            kind("driver: six-r\nversion: \"0.5\"\ncontrol_freq_hz: 250\ncontrol_modes: [joint_pos]\nlatency:\n  state_staleness_cycles: 0\n  command_dispatch_cycles: 0\nlimits:\n  velocity: [1, 1, 1, 1, 1, 1]\n  effort: [3, 3, 3, 3, 3, 3]\n"),
             (0, MissingKey("limits.acceleration"))
         );
         assert_eq!(kind("driver: other-arm\n"), (1, ModelMismatch));
@@ -1339,6 +1409,11 @@ limits:
             kind("latency:\n  hardware_watchdog_ms: 0\n"),
             (2, Model(ModelError::NonPositive))
         );
+        assert_eq!(kind("latency:\n  timing: free_run\n"), (2, InvalidValue));
+        assert_eq!(
+            kind("latency:\n  max_batch: 0\n"),
+            (2, Model(ModelError::NonPositive))
+        );
         assert_eq!(
             kind("compliance:\n  max_stiffness_k: [1, 1, 1, 1, 1, .inf]\n"),
             (2, Model(ModelError::NonFinite))
@@ -1372,7 +1447,7 @@ limits:
 
         // Ratings must be positive and finite, position limits ordered.
         let zero_velocity: &'static str = "driver: six-r
-version: \"0.4\"
+version: \"0.5\"
 control_freq_hz: 250
 control_modes: [joint_pos]
 latency:
@@ -1443,7 +1518,7 @@ limits:
         // Item 57: has_residual_inertials defaults to has_static_inertials when omitted,
         // and can be enabled independently for Route 6 while Route 3 is disabled.
         let both_off: &'static str = "driver: six-r
-version: \"0.4\"
+version: \"0.5\"
 control_freq_hz: 250
 control_modes: [joint_pos]
 has_static_inertials: false
@@ -1462,7 +1537,7 @@ limits:
         assert!(!m_off.has_residual_dynamics());
 
         let route6_only: &'static str = "driver: six-r
-version: \"0.4\"
+version: \"0.5\"
 control_freq_hz: 250
 control_modes: [joint_pos]
 has_static_inertials: false
@@ -1483,7 +1558,7 @@ limits:
 
         // Item 58: dynamics_source: vendor requires canonical aux fields and extracts DynamicsState.
         let missing_aux: &'static str = "driver: six-r
-version: \"0.4\"
+version: \"0.5\"
 control_freq_hz: 250
 control_modes: [joint_pos]
 dynamics_source: vendor
@@ -1498,7 +1573,7 @@ limits:
         assert_eq!(kind(missing_aux), (0, InvalidAux));
 
         let vendor_ok: &'static str = "driver: six-r
-version: \"0.4\"
+version: \"0.5\"
 control_freq_hz: 250
 control_modes: [joint_pos, joint_torque]
 has_static_inertials: false
@@ -1539,7 +1614,7 @@ aux:
 
         // Item 59: a learned observer enables Route 6 but never Route 3.
         let learned: &'static str = "driver: six-r
-version: \"0.4\"
+version: \"0.5\"
 control_freq_hz: 250
 control_modes: [joint_pos]
 has_static_inertials: false

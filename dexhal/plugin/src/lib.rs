@@ -13,8 +13,12 @@
 //!
 //! ```ignore
 //! impl dexhal_plugin::PluginDriver for MyDriver {
-//!     fn create(config: &[u8]) -> Result<Self, ArmError> { MyDriver::new(config) }
-//!     fn create_math() -> Box<dyn ArmMath> { Box::new(Arm::<MyArm, 6, 8>::new()) }
+//!     fn create(config: &[u8], clock: HostClock) -> Result<Self, ArmError> {
+//!         MyDriver::new(config, clock)
+//!     }
+//!     fn create_math(config: &[u8]) -> Result<Box<dyn ArmMath>, ArmError> {
+//!         Ok(Box::new(Arm::<MyArm, 6, 8>::new()))
+//!     }
 //! }
 //! dexhal_plugin::export_plugin!(MyDriver);
 //! ```
@@ -26,7 +30,7 @@
 //! ```ignore
 //! let plugin = unsafe { Plugin::load(Path::new("libmy_driver.so")) }?;
 //! let driver: Box<dyn ArmDriver> = Box::new(plugin.create_driver(b"")?);
-//! let math: Box<dyn ArmMath> = Box::new(plugin.create_math()?);
+//! let math: Box<dyn ArmMath> = Box::new(plugin.create_math(b"")?);
 //! ```
 //!
 //! # Rules of the boundary
@@ -45,20 +49,30 @@
 use core::ffi::c_void;
 
 use dexhal::math::{
-    ArmError, ArmManifest, AuxField, AuxSchema, CalibrationData, ComplianceLimits,
-    ContractVersion, DynamicsSource, DynamicsState, IkKind, ModelCapabilities, ModelError,
+    ArmError, ArmManifest, AuxField, AuxSchema, CalibrationData, ComplianceLimits, ContractVersion,
+    DynamicsSource, DynamicsState, HostClock, IkKind, ModelCapabilities, ModelError, Timing,
     WrenchFrame, MAX_AUX_FIELDS, MAX_DOF,
 };
 
+mod clock;
 mod export;
 mod host;
+#[cfg(feature = "model-file")]
+pub mod model_file;
 
+pub use clock::{perf_counter, CLOCK_SYMBOL};
 pub use export::{vtable, PluginDriver};
 pub use host::{LoadedDriver, LoadedMath, Plugin, PluginError};
 
 /// Version of [`PluginVTable`] and the types it passes. Bumped on any change
-/// to their layout.
-pub const ABI_VERSION: u32 = 4;
+/// to their layout. v5: `driver_create` takes the host's [`HostClock`].
+/// v6: `read_states` (batch read with a deadline), [`status::TIMEOUT`],
+/// [`ManifestDesc::max_batch`] and [`manifest_flag::STATE_PACED`].
+/// v7: `math_create` takes the driver's config blob, so the planner's model
+/// is configured like the driver's (e.g. from the same saved model file);
+/// `tare_wrench_native`.
+/// v8: `math_tcp_offset`, `set_wrench_deadband_native`.
+pub const ABI_VERSION: u32 = 8;
 
 /// Name of the entry point a driver library exports (an [`EntryFn`]).
 pub const ENTRY_SYMBOL: &str = "dexhal_plugin_entry";
@@ -79,6 +93,8 @@ pub mod status {
     pub const FAULT: u32 = 4;
     /// The plugin panicked.
     pub const PANIC: u32 = 5;
+    /// [`ArmError::Timeout`](dexhal::math::ArmError::Timeout).
+    pub const TIMEOUT: u32 = 6;
 }
 
 /// Outcome of a fallible plugin call.
@@ -119,6 +135,7 @@ impl FfiResult {
                 fault: FfiStr::new(text),
                 ..FfiResult::status(status::FAULT)
             },
+            Err(ArmError::Timeout) => FfiResult::status(status::TIMEOUT),
         }
     }
 
@@ -137,6 +154,7 @@ impl FfiResult {
             // SAFETY: forwarded to the caller.
             status::FAULT => Err(ArmError::Fault(unsafe { self.fault.as_static() })),
             status::PANIC => Err(ArmError::Fault("driver plugin panicked")),
+            status::TIMEOUT => Err(ArmError::Timeout),
             _ => Err(ArmError::Fault("driver plugin returned an unknown status")),
         }
     }
@@ -274,6 +292,8 @@ pub mod manifest_flag {
     pub const VENDOR_DYNAMICS: u32 = 1 << 18;
     pub const LEARNED_DYNAMICS: u32 = 1 << 19;
     pub const TORQUE_OBSERVER: u32 = 1 << 20;
+    /// [`Timing::StatePaced`](dexhal::math::Timing::StatePaced).
+    pub const STATE_PACED: u32 = 1 << 21;
 }
 
 /// [`ArmManifest`] in C layout. Strings point into the plugin's static data.
@@ -292,6 +312,7 @@ pub struct ManifestDesc {
     pub aux: [FfiAuxField; MAX_AUX_FIELDS],
     pub state_staleness_cycles: u32,
     pub command_dispatch_cycles: u32,
+    pub max_batch: u32,
     pub hardware_watchdog_ms: f64,
     pub torque_constants: [f64; MAX_DOF],
     pub wrench_frame: u32,
@@ -325,6 +346,8 @@ impl ManifestDesc {
             aux,
             state_staleness_cycles,
             command_dispatch_cycles,
+            timing,
+            max_batch,
             hardware_watchdog_ms,
             has_torque_sensing,
             has_wrench_sensing,
@@ -382,6 +405,7 @@ impl ManifestDesc {
             (dynamics_source == DynamicsSource::Vendor, VENDOR_DYNAMICS),
             (dynamics_source == DynamicsSource::Learned, LEARNED_DYNAMICS),
             (has_torque_observer, TORQUE_OBSERVER),
+            (timing == Timing::StatePaced, STATE_PACED),
         ]
         .iter()
         .filter(|(set, _)| *set)
@@ -407,6 +431,7 @@ impl ManifestDesc {
             aux: aux_fields,
             state_staleness_cycles,
             command_dispatch_cycles,
+            max_batch,
             hardware_watchdog_ms,
             torque_constants,
             wrench_frame: wrench_frame_code(wrench_frame).into(),
@@ -493,6 +518,12 @@ impl ManifestDesc {
             aux,
             state_staleness_cycles: self.state_staleness_cycles,
             command_dispatch_cycles: self.command_dispatch_cycles,
+            timing: if has(STATE_PACED) {
+                Timing::StatePaced
+            } else {
+                Timing::KernelClock
+            },
+            max_batch: Some(self.max_batch).filter(|n| *n > 0)?,
             hardware_watchdog_ms: self.hardware_watchdog_ms,
             has_torque_sensing: has(TORQUE_SENSING),
             has_wrench_sensing: has(WRENCH_SENSING),
@@ -565,15 +596,29 @@ pub struct PluginVTable {
     pub contract_patch: u32,
 
     // --- driver lifecycle --------------------------------------------------
-    pub driver_create:
-        unsafe extern "C" fn(config: *const u8, len: usize, out: *mut *mut c_void) -> FfiResult,
+    /// Create a driver from its config blob; `clock` is the host's
+    /// [`HostClock`], which the driver uses for every host-side timestamp.
+    pub driver_create: unsafe extern "C" fn(
+        config: *const u8,
+        len: usize,
+        clock: HostClock,
+        out: *mut *mut c_void,
+    ) -> FfiResult,
     pub driver_destroy: unsafe extern "C" fn(driver: *mut c_void),
     pub driver_manifest: unsafe extern "C" fn(driver: *const c_void, out: *mut ManifestDesc) -> bool,
     pub connect: unsafe extern "C" fn(driver: *mut c_void) -> FfiResult,
     pub disconnect: unsafe extern "C" fn(driver: *mut c_void) -> FfiResult,
 
     // --- data plane --------------------------------------------------------
-    pub read_state: unsafe extern "C" fn(driver: *mut c_void, buf: *mut f64, len: usize) -> FfiResult,
+    /// [`ArmDriver::read_states`](dexhal::math::ArmDriver::read_states);
+    /// writes the number of records to `out_n`.
+    pub read_states: unsafe extern "C" fn(
+        driver: *mut c_void,
+        buf: *mut f64,
+        len: usize,
+        deadline: f64,
+        out_n: *mut usize,
+    ) -> FfiResult,
     pub write_command:
         unsafe extern "C" fn(driver: *mut c_void, buf: *const f64, len: usize) -> FfiResult,
 
@@ -595,6 +640,11 @@ pub struct PluginVTable {
     pub clear_calibration: unsafe extern "C" fn(driver: *mut c_void) -> FfiResult,
     pub set_ik_max_joint_step: unsafe extern "C" fn(driver: *mut c_void, step: f64) -> FfiResult,
     pub clear_faults: unsafe extern "C" fn(driver: *mut c_void) -> FfiResult,
+    /// [`ArmDriver::tare_wrench_native`](dexhal::math::ArmDriver::tare_wrench_native).
+    pub tare_wrench_native: unsafe extern "C" fn(driver: *mut c_void) -> FfiResult,
+    /// [`ArmDriver::set_wrench_deadband_native`](dexhal::math::ArmDriver::set_wrench_deadband_native).
+    pub set_wrench_deadband_native:
+        unsafe extern "C" fn(driver: *mut c_void, deadband: *const [f64; 6]) -> FfiResult,
     /// Writes the reply length to `out_len`.
     pub vendor_command: unsafe extern "C" fn(
         driver: *mut c_void,
@@ -608,7 +658,10 @@ pub struct PluginVTable {
     ) -> FfiResult,
 
     // --- host-side model ---------------------------------------------------
-    pub math_create: unsafe extern "C" fn(out: *mut *mut c_void) -> FfiResult,
+    /// Create an independent model from the same config blob as
+    /// `driver_create`.
+    pub math_create:
+        unsafe extern "C" fn(config: *const u8, len: usize, out: *mut *mut c_void) -> FfiResult,
     pub math_destroy: unsafe extern "C" fn(math: *mut c_void),
     pub math_dof: unsafe extern "C" fn(math: MathHandle) -> usize,
     pub math_is_calibrated: unsafe extern "C" fn(math: MathHandle) -> bool,
@@ -676,6 +729,7 @@ pub struct PluginVTable {
         com: *const [f64; 3],
         inertia: *const [f64; 9],
     ) -> FfiResult,
+    pub math_tcp_offset: unsafe extern "C" fn(math: MathHandle, out: *mut [f64; 7]) -> bool,
     pub math_apply_tcp_offset:
         unsafe extern "C" fn(math: MathHandle, pose: *const [f64; 7]) -> FfiResult,
     pub math_apply_gravity:

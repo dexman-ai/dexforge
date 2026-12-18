@@ -12,7 +12,7 @@ Unless the user explicitly asks otherwise, **work only in these paths**:
 
 **Ignore** the other OEM trees (`repos/dexforge-agilex/`, `repos/dexforge-flexiv/`,
 `repos/dexforge-franka/`, `repos/dexforge-ufactory/`, `repos/dexforge-unitree/`). They deliberately share the
-same filenames (`ik_solver.rs`, `arm.rs`, `generated_kinematics.rs`, …), which confuses search and edits. `.cursorignore`
+same filenames (`ik_solver.rs`, `arm.rs`, `generated_dynamics.rs`, …), which confuses search and edits. `.cursorignore`
 excludes those folders for the same reason.
 
 ## Core Invariants
@@ -77,7 +77,7 @@ Every driver must include `#[cfg(test)]` module with these tolerance-based asser
 - **FK closure**: all solution candidates must satisfy `fk_residual(q, T) ≤ 1e-5`
 - **Joint match (non-singular poses)**: `q_eq_mod(q_got, q_ref, 1e-5)` where `q_eq_mod` uses `wrap_to_pi` for 2π modulo
 - **Joint match (singular poses)**: `q_eq_mod(q_got, q_ref, 1e-3)` (relaxed due to near-double root coalescence)
-- Include reference dataset via `#[path = "test_data.rs"]` macro
+- Load the reference dataset with `static TEST_DATA: &[u8] = include_bytes!("test_data.bin");` and read it through the shared `crate::datasets::{ssik_version, ik_cases}` (`dexhal/conformance/datasets.rs`)
 - Test FK closure (q=[0; DOF] should match T_HOME to 1e-5)
 - Test reference dataset match: loop through poses, assert with tolerances above
 
@@ -110,13 +110,15 @@ Each driver implements:
 - **`solve(tf: &SMatrix<f64, 4, 4>, ...) -> [Option<[f64; DOF]>; MAX_SOLUTIONS]`**: Main IK solver
 - **Constants**: `DOF`, `MAX_SOLUTIONS`, `SOLVER_NAME`, `SOLVER_TIER`, `EXPECTED_MS_MEDIAN`, `FLOP_BUDGET`, `DISPATCH_REASON`, `BASE_LINK`, `EE_LINK`, `T_HOME`, `JOINT_LIMITS`
 - **Tolerance policy struct**: `TolerancePolicy { fk_atol, dedup_atol }` with `DEFAULT` constant
-- **`#[cfg(test)]` module**: Reference dataset via `test_data.rs`, validates FK closure and joint-space agreement
+- **`#[cfg(test)]` module**: Reference dataset `test_data.bin` via `crate::datasets::ik_cases`, validates FK closure and joint-space agreement
 
 **Key patterns**:
 - Mirror Python ssik artifact structure exactly.
 - Call subproblem kernels from `ssik_core` (no reimplementation of complex numerics).
 - FK verification after each algebraic solve: `frob_diff(compute_fk(&q), &target) < policy.fk_atol`
 - De-duplication modulo 2π using `wrap_to_pi`.
+
+**Generated vs. hand-translated IK**: categories 2–4 bake their constants with a `codegen/generate_code.py` (Rizon: the shared `drivers/rizon_codegen/`), so fix the generator and regenerate rather than editing `consts.rs` / `pq.rs`. The UR arms (category 1, SP6) have **no generator**: `repos/dexforge-ur/rust/src/drivers/ur_common.rs` is a direct hand translation of the ssik `_solve_algebraic` block, with a per-arm `const MODEL` of literals. Add the next UR arm as a new `MODEL` (not a generator or solver copy), make edits there by hand while keeping them traceable to the artifact, and validate with both arms' reference datasets. See the module docs of `ur_common.rs`.
 
 ## Translation Guidelines
 
@@ -140,7 +142,7 @@ Before submitting a PR with new Rust IK code:
 - [ ] All loops have hardcoded iteration ceilings
 - [ ] FK verification done for every solution candidate
 - [ ] De-duplication uses `wrap_to_pi` modulo 2π
-- [ ] Reference dataset in `test_data.rs` matches expected solutions to tolerance
+- [ ] Reference dataset in `test_data.bin` matches expected solutions to tolerance
 - [ ] Documentation includes solver metadata constants
 - [ ] Python helper scripts (`generate_<arm>_*.py`) are provided and tested
 - [ ] Code formatting: `cargo fmt --check` passes

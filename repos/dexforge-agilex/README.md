@@ -36,6 +36,6 @@ python codegen/scaffold.py --oem agilex --arm piper --urdf $D/piper.urdf --base 
 python $D/codegen/generate_code.py
 python codegen/generate_dynamics.py --artifact $D/codegen/piper_ik.py --urdf $D/piper.urdf --base base_link --ee link6 --arm piper --output $D/generated_dynamics.rs
 python codegen/generate_dynamics_test_data.py --urdf $D/piper.urdf --base base_link --ee link6 --output-dir $D --arm piper --samples 1000 --seed 0
-(cd repos/dexforge-agilex/python && maturin develop --release)
+
 python $D/codegen/generate_test_data.py
 ```

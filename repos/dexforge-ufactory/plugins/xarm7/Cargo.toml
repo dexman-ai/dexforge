@@ -1,0 +1,17 @@
+[package]
+name = "dexforge-ufactory-xarm7-plugin"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "dexhal plugin: Ufactory Xarm7"
+license = "BSD-3-Clause"
+publish = false
+
+[lib]
+name = "dexforge_ufactory_xarm7"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+dexforge-ufactory-core = { path = "../../rust", features = ["plugin"] }
+dexhal-plugin = { path = "../../../../dexhal/plugin" }

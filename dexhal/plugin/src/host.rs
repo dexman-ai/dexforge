@@ -5,8 +5,8 @@ use core::fmt;
 use std::path::Path;
 
 use dexhal::math::{
-    Applied, ArmDriver, ArmError, ArmManifest, ArmMath, CalibrationData, DynamicsState, IkKind,
-    ModelError, PoseResidual, WrenchFrame, CONTRACT_VERSION, MAX_DOF,
+    Applied, ArmDriver, ArmError, ArmManifest, ArmMath, CalibrationData, DynamicsState, HostClock,
+    IkKind, ModelError, PoseResidual, WrenchFrame, CONTRACT_VERSION, MAX_DOF,
 };
 
 use crate::{
@@ -111,12 +111,25 @@ impl Plugin {
         self.vtable
     }
 
-    /// Create a driver from its configuration blob.
+    /// Create a driver from its configuration blob, on the standard
+    /// [`perf_counter`](crate::perf_counter) clock.
     pub fn create_driver(&self, config: &[u8]) -> Result<LoadedDriver, ArmError> {
+        self.create_driver_with_clock(config, crate::perf_counter)
+    }
+
+    /// Create a driver that stamps host-side times with `clock` (e.g. a fake
+    /// clock in tests).
+    pub fn create_driver_with_clock(
+        &self,
+        config: &[u8],
+        clock: HostClock,
+    ) -> Result<LoadedDriver, ArmError> {
         let vt = self.vtable;
         let mut handle = core::ptr::null_mut();
         // SAFETY: valid config slice and out pointer.
-        unsafe { (vt.driver_create)(config.as_ptr(), config.len(), &mut handle).into_result() }?;
+        unsafe {
+            (vt.driver_create)(config.as_ptr(), config.len(), clock, &mut handle).into_result()
+        }?;
         if handle.is_null() {
             return Err(ArmError::Fault("driver plugin returned a null driver"));
         }
@@ -147,11 +160,12 @@ impl Plugin {
         Ok(driver)
     }
 
-    /// Create an independent host-side model, e.g. for a planner thread.
-    pub fn create_math(&self) -> Result<LoadedMath, ArmError> {
+    /// Create an independent host-side model, e.g. for a planner thread, from
+    /// the same config blob as the driver.
+    pub fn create_math(&self, config: &[u8]) -> Result<LoadedMath, ArmError> {
         let mut handle = core::ptr::null_mut();
-        // SAFETY: valid out pointer.
-        unsafe { (self.vtable.math_create)(&mut handle).into_result() }?;
+        // SAFETY: valid config slice and out pointer.
+        unsafe { (self.vtable.math_create)(config.as_ptr(), config.len(), &mut handle).into_result() }?;
         if handle.is_null() {
             return Err(ArmError::Fault("driver plugin returned a null model"));
         }
@@ -220,12 +234,23 @@ impl ArmDriver for LoadedDriver {
         unsafe { (self.vtable.disconnect)(self.handle).into_result() }
     }
 
-    fn read_state(&mut self, state_buffer: &mut [f64]) -> Result<(), ArmError> {
-        // SAFETY: live handle and a valid buffer.
+    fn read_states(&mut self, buffer: &mut [f64], deadline: f64) -> Result<usize, ArmError> {
+        let mut n = 0;
+        // SAFETY: live handle, a valid buffer and out pointer.
         unsafe {
-            (self.vtable.read_state)(self.handle, state_buffer.as_mut_ptr(), state_buffer.len())
-                .into_result()
+            (self.vtable.read_states)(
+                self.handle,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                deadline,
+                &mut n,
+            )
+            .into_result()
+        }?;
+        if n > buffer.len() / self.manifest().state_len() {
+            return Err(ArmError::Fault("driver plugin reported more records than fit"));
         }
+        Ok(n)
     }
 
     fn write_command(&mut self, cmd_buffer: &[f64]) -> Result<(), ArmError> {
@@ -284,6 +309,16 @@ impl ArmDriver for LoadedDriver {
     fn clear_faults(&mut self) -> Result<(), ArmError> {
         // SAFETY: live handle.
         unsafe { (self.vtable.clear_faults)(self.handle).into_result() }
+    }
+
+    fn tare_wrench_native(&mut self) -> Result<(), ArmError> {
+        // SAFETY: live handle.
+        unsafe { (self.vtable.tare_wrench_native)(self.handle).into_result() }
+    }
+
+    fn set_wrench_deadband_native(&mut self, deadband: &[f64; 6]) -> Result<(), ArmError> {
+        // SAFETY: live handle and valid pointer.
+        unsafe { (self.vtable.set_wrench_deadband_native)(self.handle, deadband).into_result() }
     }
 
     fn handle_vendor_command(
@@ -453,6 +488,13 @@ impl ArmMath for LoadedMath {
         let f = self.vtable.math_apply_payload;
         // SAFETY: live handle and valid pointers.
         self.model_call(|h| unsafe { f(h, mass_kg, &com, &inertia) })
+    }
+
+    fn tcp_offset(&self) -> [f64; 7] {
+        // SAFETY: live handle and valid pointer.
+        self.query(|h, out| unsafe { (self.vtable.math_tcp_offset)(h, out) })
+            // Only a plugin panic gets here; report no offset, as `dof` reports 0.
+            .unwrap_or([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
     }
 
     fn apply_tcp_offset(&mut self, pose: [f64; 7]) -> Result<(), ModelError> {

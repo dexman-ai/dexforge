@@ -7,12 +7,12 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/visual/link0.dae"/>
+        <mesh filename="meshes/link0.stl"/>
       </geometry>
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/collision/link0.stl"/>
+        <mesh filename="meshes/link0.stl"/>
       </geometry>
     </collision>
   </link>
@@ -24,12 +24,12 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/visual/link1.dae"/>
+        <mesh filename="meshes/link1.stl"/>
       </geometry>
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/collision/link1.stl"/>
+        <mesh filename="meshes/link1.stl"/>
       </geometry>
     </collision>
   </link>
@@ -41,12 +41,12 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/visual/link2.dae"/>
+        <mesh filename="meshes/link2.stl"/>
       </geometry>
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/collision/link2.stl"/>
+        <mesh filename="meshes/link2.stl"/>
       </geometry>
     </collision>
   </link>
@@ -58,12 +58,12 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/visual/link3.dae"/>
+        <mesh filename="meshes/link3.stl"/>
       </geometry>
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/collision/link3.stl"/>
+        <mesh filename="meshes/link3.stl"/>
       </geometry>
     </collision>
   </link>
@@ -75,12 +75,12 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/visual/link4.dae"/>
+        <mesh filename="meshes/link4.stl"/>
       </geometry>
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/collision/link4.stl"/>
+        <mesh filename="meshes/link4.stl"/>
       </geometry>
     </collision>
   </link>
@@ -92,12 +92,12 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/visual/link5.dae"/>
+        <mesh filename="meshes/link5.stl"/>
       </geometry>
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/collision/link5.stl"/>
+        <mesh filename="meshes/link5.stl"/>
       </geometry>
     </collision>
   </link>
@@ -109,12 +109,12 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/visual/link6.dae"/>
+        <mesh filename="meshes/link6.stl"/>
       </geometry>
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/collision/link6.stl"/>
+        <mesh filename="meshes/link6.stl"/>
       </geometry>
     </collision>
   </link>
@@ -126,12 +126,12 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/visual/link7.dae"/>
+        <mesh filename="meshes/link7.stl"/>
       </geometry>
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/collision/link7.stl"/>
+        <mesh filename="meshes/link7.stl"/>
       </geometry>
     </collision>
   </link>
@@ -150,12 +150,12 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/visual/hand.dae"/>
+        <mesh filename="meshes/hand.stl"/>
       </geometry>
     </visual>
     <collision>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/collision/hand.stl"/>
+        <mesh filename="meshes/hand.stl"/>
       </geometry>
     </collision>
   </link>
@@ -174,7 +174,7 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/visual/finger.dae"/>
+        <mesh         filename="meshes/finger.stl"/>
       </geometry>
     </visual>
     <collision>
@@ -210,7 +210,7 @@
     </inertial>
     <visual>
       <geometry>
-        <mesh filename="/Users/siddh/.cache/robot_descriptions/example-robot-data/robots/panda_description/meshes/visual/finger.dae"/>
+        <mesh         filename="meshes/finger.stl"/>
       </geometry>
       <origin xyz="0.0 0.0 0.0" rpy="0.0 -0.0 3.141592653589793"/>
     </visual>

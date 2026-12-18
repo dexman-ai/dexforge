@@ -14,7 +14,7 @@
 #     and the numeric IK `Arm::ik_one`) before joint positions are sent.
 
 driver: so101                 # must equal So101::NAME
-version: "0.4"
+version: "0.5"
 control_freq_hz: 100          # ASSUMED
 control_modes: [joint_pos, joint_vel, cartesian_pose]
 realtime: false

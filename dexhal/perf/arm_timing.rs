@@ -7,7 +7,10 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use dexhal::math::ssik_core::wrap_to_pi;
-use dexhal::math::{dls_ik, within_limits, Arm, ArmModel, IkKind, Pose, TolerancePolicy, Transform, DLS_FK_ATOL, DLS_MAX_ITERS};
+use dexhal::math::{
+    dls_ik, within_limits, Arm, ArmModel, IkKind, Pose, TolerancePolicy, Transform, DLS_FK_ATOL,
+    DLS_MAX_ITERS,
+};
 
 const WARMUP: usize = 200;
 const IK_CALLS: usize = 2_000;
@@ -33,7 +36,8 @@ impl Rng {
     fn joints<A: ArmModel<DOF, MAX>, const DOF: usize, const MAX: usize>(&mut self) -> [f64; DOF] {
         let mut q = [0.0; DOF];
         for (i, v) in q.iter_mut().enumerate() {
-            let (lo, hi) = A::JOINT_LIMITS[i].unwrap_or((-std::f64::consts::PI, std::f64::consts::PI));
+            let (lo, hi) =
+                A::JOINT_LIMITS[i].unwrap_or((-std::f64::consts::PI, std::f64::consts::PI));
             *v = lo + (hi - lo) * self.unit();
         }
         q
@@ -157,7 +161,9 @@ struct Targets<const DOF: usize> {
 
 /// Fixed-seed targets (FK of random joints) and tracking seeds shared by every
 /// timer. The first `k` entries are the same for any `k` up to the sample count.
-fn targets<A: ArmModel<DOF, MAX>, const DOF: usize, const MAX: usize>(arm: &Arm<A, DOF, MAX>) -> Targets<DOF> {
+fn targets<A: ArmModel<DOF, MAX>, const DOF: usize, const MAX: usize>(
+    arm: &Arm<A, DOF, MAX>,
+) -> Targets<DOF> {
     let mut rng = Rng(0x5EED_0000_0000_0001);
     let n = WARMUP + IK_CALLS.max(DYN_CALLS);
     let qs: Vec<[f64; DOF]> = (0..n).map(|_| rng.joints::<A, DOF, MAX>()).collect();
@@ -210,14 +216,31 @@ fn run<A: ArmModel<DOF, MAX>, const DOF: usize, const MAX: usize>(name: &str) ->
         dls_hits += dls_nearest(&arm, pose, seed).is_some() as usize;
     }
     for i in 0..DYN_CALLS {
-        assert!(arm.dynamics(&qs[i], &qds[i]).is_some(), "{name}: no dynamics");
+        assert!(
+            arm.dynamics(&qs[i], &qds[i]).is_some(),
+            "{name}: no dynamics"
+        );
     }
 
     let ik_all = mean_us(IK_CALLS, |i| {
-        black_box(arm.ik_all(&poses[i], Some(&seeds[i]), true, true, policy, REFINEMENT_ITERS));
+        black_box(arm.ik_all(
+            &poses[i],
+            Some(&seeds[i]),
+            true,
+            true,
+            policy,
+            REFINEMENT_ITERS,
+        ));
     });
     let ik_all_worst = worst_avg_us(IK_CALLS, |i| {
-        black_box(arm.ik_all(&poses[i], Some(&seeds[i]), true, true, policy, REFINEMENT_ITERS));
+        black_box(arm.ik_all(
+            &poses[i],
+            Some(&seeds[i]),
+            true,
+            true,
+            policy,
+            REFINEMENT_ITERS,
+        ));
     });
     let ik_one = mean_us(IK_CALLS, |i| {
         black_box(arm.ik_one(&poses[i], &seeds[i], IkKind::Fast, policy));
@@ -252,7 +275,6 @@ fn run<A: ArmModel<DOF, MAX>, const DOF: usize, const MAX: usize>(name: &str) ->
         dls_hits,
     }
 }
-
 
 /// [`dls_ik`] refinement of the arm's TCP pose, starting from `seed`, accepted
 /// with the same checks as production `Arm::ik_one`: the residual gate

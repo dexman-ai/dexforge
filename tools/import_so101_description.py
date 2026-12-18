@@ -15,7 +15,7 @@ These are produced:
 * ``repos/dexforge-lerobot/rust/src/so101/codegen/so101_new_calib.urdf``: the
   unmodified upstream URDF, kept as the independent reference for the Pinocchio tests
   (which therefore include the effect of every change below).
-* ``tools/meshes/so101/<link>.stl``: one decimated STL per link for the simulator.
+* ``so101/meshes/<link>.stl``: one decimated STL per link for the simulator.
 
 Deliberate changes from upstream's file (each one measured by the tests, not silent):
 
@@ -30,12 +30,11 @@ Deliberate changes from upstream's file (each one measured by the tests, not sil
 * **Gripper jaw.** ``moving_jaw`` hangs off ``gripper_link`` as a side branch and would be
   ignored by the base-to-flange dynamics. Its mass and inertia (0.012 kg) are composed into
   ``gripper_link`` with the jaw at its q = 0 pose, and the jaw joint/link are removed.
-* **Inertia frames.** Every ``<inertial>`` has ``rpy = 0`` (what the MJCF generator and the
-  dynamics codegen expect); upstream's already are, and the composed gripper inertia is
+* **Inertia frames.** Every ``<inertial>`` has ``rpy = 0`` (what the
+  dynamics codegen expects); upstream's already are, and the composed gripper inertia is
   expressed in the link axes.
 * **Frame link.** ``gripper_frame_link`` (the end-effector frame) is a pure frame: upstream gives
-  it a mass of 1e-9 kg and an all-zero inertia tensor (not a physical inertia; MuJoCo rejects
-  it) and a stray ``<origin>`` inside the ``<link>``. Both are removed.
+  it a mass of 1e-9 kg and an all-zero inertia tensor   (not a physical inertia) and a stray ``<origin>`` inside the ``<link>``. Both are removed.
 * **Meshes.** All of a link's visual STLs (and the jaw's, for ``gripper_link``) are placed
   by their visual origins, merged into one STL per link and decimated by vertex clustering
   (``MESH_CELL``). The URDF mesh elements therefore have no origin. Collision elements are
@@ -73,8 +72,8 @@ SRC_URDF = "Simulation/SO101/so101_new_calib.urdf"
 CRATE_SRC = REPO / "repos/dexforge-lerobot/rust/src"
 OUT_5R = CRATE_SRC / "so101/so101.urdf"
 OUT_REF = CRATE_SRC / "so101/codegen/so101_new_calib.urdf"
-MESH_OUT = REPO / "tools/meshes/so101"
-MESH_REF = "tools/meshes/so101"  # URDF mesh paths are relative to the repo root
+MESH_OUT = CRATE_SRC / "so101/meshes"
+MESH_REF = "meshes"  # URDF mesh paths are relative to the URDF
 
 RPY_SNAP = 1e-4  # rad: upstream rounds angles to 5 digits (pi/2 -> 1.5708 is off by 3.7e-6)
 XYZ_SNAP = 1e-7  # m
@@ -304,7 +303,7 @@ def main() -> int:
     attach_meshes(links, refs)
     note5 = (
         "Five-joint SO-ARM101: snapped joint origins, gripper jaw folded into gripper_link,\n"
-        "meshes merged per link (tools/meshes/so101). Effort / velocity limits are upstream's CAD placeholders."
+        "meshes merged per link (meshes/). Effort / velocity limits are upstream's CAD placeholders."
     )
     write(ET.ElementTree(root), OUT_5R, header(note5, commit))
     return 0

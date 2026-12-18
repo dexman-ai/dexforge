@@ -4,8 +4,8 @@ use core::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use dexhal::math::{
-    Applied, ArmDriver, ArmError, ArmMath, CalibrationData, DynamicsState, CONTRACT_VERSION,
-    MAX_DOF,
+    Applied, ArmDriver, ArmError, ArmMath, CalibrationData, DynamicsState, HostClock,
+    CONTRACT_VERSION, MAX_DOF,
 };
 
 use crate::{
@@ -16,12 +16,14 @@ use crate::{
 /// A driver that can be exported with [`export_plugin!`](crate::export_plugin).
 pub trait PluginDriver: ArmDriver + Sized + 'static {
     /// Build the driver from an opaque, driver-defined configuration blob
-    /// (e.g. UTF-8 text with the controller address).
-    fn create(config: &[u8]) -> Result<Self, ArmError>;
+    /// (e.g. UTF-8 text with the controller address). `clock` is the host's
+    /// [`HostClock`]; the driver stamps every host-side time with it.
+    fn create(config: &[u8], clock: HostClock) -> Result<Self, ArmError>;
 
     /// An independent host-side model of the same arm, for a thread other
-    /// than the one driving the hardware.
-    fn create_math() -> Box<dyn ArmMath>;
+    /// than the one driving the hardware, built from the same config blob as
+    /// [`create`](Self::create) (so e.g. a saved model file is in both).
+    fn create_math(config: &[u8]) -> Result<Box<dyn ArmMath>, ArmError>;
 }
 
 fn guard(f: impl FnOnce() -> Result<(), ArmError>) -> FfiResult {
@@ -105,12 +107,13 @@ fn applied_code(side: Applied) -> u8 {
 unsafe extern "C" fn driver_create<T: PluginDriver>(
     config: *const u8,
     len: usize,
+    clock: HostClock,
     out: *mut *mut c_void,
 ) -> FfiResult {
     guard(|| {
         // SAFETY: the host passes a valid config slice and out pointer.
         let config = unsafe { slice(config, len) };
-        let boxed = Box::new(T::create(config)?);
+        let boxed = Box::new(T::create(config, clock)?);
         unsafe { out.write(Box::into_raw(boxed).cast()) };
         Ok(())
     })
@@ -145,13 +148,20 @@ unsafe extern "C" fn disconnect<T: PluginDriver>(d: *mut c_void) -> FfiResult {
     guard(|| unsafe { driver::<T>(d) }.disconnect())
 }
 
-unsafe extern "C" fn read_state<T: PluginDriver>(
+unsafe extern "C" fn read_states<T: PluginDriver>(
     d: *mut c_void,
     buf: *mut f64,
     len: usize,
+    deadline: f64,
+    out_n: *mut usize,
 ) -> FfiResult {
-    // SAFETY: live handle and a buffer valid for `len` writes.
-    guard(|| unsafe { driver::<T>(d).read_state(slice_mut(buf, len)) })
+    guard(|| {
+        // SAFETY: live handle, a buffer valid for `len` writes and a valid
+        // out pointer.
+        let n = unsafe { driver::<T>(d).read_states(slice_mut(buf, len), deadline) }?;
+        unsafe { out_n.write(n) };
+        Ok(())
+    })
 }
 
 unsafe extern "C" fn write_command<T: PluginDriver>(
@@ -230,6 +240,21 @@ unsafe extern "C" fn clear_faults<T: PluginDriver>(d: *mut c_void) -> FfiResult 
     guard(|| unsafe { driver::<T>(d) }.clear_faults())
 }
 
+unsafe extern "C" fn tare_wrench_native<T: PluginDriver>(d: *mut c_void) -> FfiResult {
+    // SAFETY: live handle.
+    guard(|| unsafe { driver::<T>(d) }.tare_wrench_native())
+}
+
+unsafe extern "C" fn set_wrench_deadband_native<T: PluginDriver>(
+    d: *mut c_void,
+    deadband: *const [f64; 6],
+) -> FfiResult {
+    guard(|| {
+        // SAFETY: live handle and valid pointer.
+        unsafe { driver::<T>(d).set_wrench_deadband_native(&*deadband) }
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 unsafe extern "C" fn vendor_command<T: PluginDriver>(
     d: *mut c_void,
@@ -257,9 +282,14 @@ unsafe extern "C" fn vendor_command<T: PluginDriver>(
     })
 }
 
-unsafe extern "C" fn math_create<T: PluginDriver>(out: *mut *mut c_void) -> FfiResult {
+unsafe extern "C" fn math_create<T: PluginDriver>(
+    config: *const u8,
+    len: usize,
+    out: *mut *mut c_void,
+) -> FfiResult {
     guard(|| {
-        let boxed: Box<Box<dyn ArmMath>> = Box::new(T::create_math());
+        // SAFETY: valid config slice.
+        let boxed: Box<Box<dyn ArmMath>> = Box::new(T::create_math(unsafe { slice(config, len) })?);
         // SAFETY: valid out pointer.
         unsafe { out.write(Box::into_raw(boxed).cast()) };
         Ok(())
@@ -436,6 +466,11 @@ unsafe extern "C" fn math_apply_payload<T: PluginDriver>(
     guard(|| Ok(unsafe { math_mut::<T>(h).apply_payload(mass_kg, *com, *inertia) }?))
 }
 
+unsafe extern "C" fn math_tcp_offset<T: PluginDriver>(h: MathHandle, out: *mut [f64; 7]) -> bool {
+    // SAFETY: live handle and valid pointer.
+    unsafe { query(out, || Some(math_ref::<T>(h).tcp_offset())) }
+}
+
 unsafe extern "C" fn math_apply_tcp_offset<T: PluginDriver>(
     h: MathHandle,
     pose: *const [f64; 7],
@@ -531,7 +566,7 @@ pub const fn vtable<T: PluginDriver>() -> PluginVTable {
         driver_manifest: driver_manifest::<T>,
         connect: connect::<T>,
         disconnect: disconnect::<T>,
-        read_state: read_state::<T>,
+        read_states: read_states::<T>,
         write_command: write_command::<T>,
         set_payload: set_payload::<T>,
         set_tcp_offset: set_tcp_offset::<T>,
@@ -540,6 +575,8 @@ pub const fn vtable<T: PluginDriver>() -> PluginVTable {
         clear_calibration: clear_calibration::<T>,
         set_ik_max_joint_step: set_ik_max_joint_step::<T>,
         clear_faults: clear_faults::<T>,
+        tare_wrench_native: tare_wrench_native::<T>,
+        set_wrench_deadband_native: set_wrench_deadband_native::<T>,
         vendor_command: vendor_command::<T>,
         math_create: math_create::<T>,
         math_destroy,
@@ -556,6 +593,7 @@ pub const fn vtable<T: PluginDriver>() -> PluginVTable {
         math_pose_residual: math_pose_residual::<T>,
         math_external_wrench: math_external_wrench::<T>,
         math_apply_payload: math_apply_payload::<T>,
+        math_tcp_offset: math_tcp_offset::<T>,
         math_apply_tcp_offset: math_apply_tcp_offset::<T>,
         math_apply_gravity: math_apply_gravity::<T>,
         math_apply_calibration: math_apply_calibration::<T>,

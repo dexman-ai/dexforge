@@ -5,7 +5,7 @@ Source of truth: Universal Robots' own ROS 2 description
 (https://github.com/UniversalRobots/Universal_Robots_ROS2_Description, BSD-3-Clause).
 Its xacro is expanded for the arm's ``ur_type`` and rewritten into
 ``repos/dexforge-ur/rust/src/drivers/<arm>/<arm>.urdf`` plus one STL per link under
-``tools/meshes/<arm>/``. Everything physical comes from UR: kinematics, link masses,
+``meshes/`` beside the URDF. Everything physical comes from UR: kinematics, link masses,
 centres of mass, inertia tensors, joint limits and meshes. Nothing is taken from MuJoCo
 Menagerie.
 
@@ -22,12 +22,12 @@ Deliberate changes from UR's file (each one is checked, not silent):
 * **ee_link.** The flange frame ``wrist_3_link -> flange -> tool0`` (z out of the flange)
   composed into one fixed joint; ``ee_link`` and ``tool0`` are the same frame.
 * **Inertia frames.** UR gives some inertial origins a rotation; the tensor is rotated into
-  the link frame so every ``<inertial>`` has ``rpy = 0`` (what the MJCF generator and the
-  dynamics codegen expect).
+  the link frame so every ``<inertial>`` has   ``rpy = 0`` (what the
+    dynamics codegen expects).
 * **Meshes.** UR's collision STLs (simplified, a few hundred KB in total) are used for both
   display and collision. They carry a per-link placement in the URDF; it is baked into the
   vertices so the URDF mesh elements have no origin. The visual ``.dae`` files are not used:
-  MuJoCo cannot load them and they are about 9 MB.
+    they are about 9 MB.
 * **Float noise.** UR derives its model from DH parameters, which leaves a few rounded or
   residual values (for example a roll of 1.570796327, which is pi/2 truncated to 10 digits, and
   offsets of 2e-11 m). Rotation angles within 1e-9 of a multiple of pi/2 are set to that
@@ -74,8 +74,8 @@ ARMS = {"ur5": "ur5e", "ur3e": "ur3e"}
 ARM = "ur5"
 UR_TYPE = ARMS[ARM]
 URDF_OUT = REPO / f"repos/dexforge-ur/rust/src/drivers/{ARM}/{ARM}.urdf"
-MESH_OUT = REPO / f"tools/meshes/{ARM}"
-MESH_REF = f"tools/meshes/{ARM}"  # URDF mesh paths are relative to the repo root
+MESH_OUT = REPO / f"repos/dexforge-ur/rust/src/drivers/{ARM}/meshes"
+MESH_REF = "meshes"  # URDF mesh paths are relative to the URDF
 
 
 def select_arm(arm: str) -> None:
@@ -83,8 +83,8 @@ def select_arm(arm: str) -> None:
     global ARM, UR_TYPE, URDF_OUT, MESH_OUT, MESH_REF
     ARM, UR_TYPE = arm, ARMS[arm]
     URDF_OUT = REPO / f"repos/dexforge-ur/rust/src/drivers/{arm}/{arm}.urdf"
-    MESH_OUT = REPO / f"tools/meshes/{arm}"
-    MESH_REF = f"tools/meshes/{arm}"
+    MESH_OUT = REPO / f"repos/dexforge-ur/rust/src/drivers/{arm}/meshes"
+    MESH_REF = "meshes"
 SNAP_TOL = 1e-9  # largest value change the float-noise snap may make
 
 # (URDF link, mesh stem in UR's meshes/<type>/collision/)

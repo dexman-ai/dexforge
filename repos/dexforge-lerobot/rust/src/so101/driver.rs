@@ -4,8 +4,7 @@
 //! The real arm is a chain of Feetech STS3215 servos on a serial bus, normally driven from
 //! Python by LeRobot (`lerobot`'s `SO101Follower`). A Rust serial driver would be built from the
 //! Feetech protocol documentation, which was not provided; until then `connect`, `disconnect`,
-//! `read_state` and `write_command` return [`ArmError::NotSupported`]. The MuJoCo simulator
-//! (`tools/sim_driver.py`) implements this same contract against a physics model instead.
+//! `read_states` and `write_command` return [`ArmError::NotSupported`].
 
 use dexhal::math::{Arm, ArmDriver, ArmError, ArmManifest, ArmMath, ManifestError};
 
@@ -28,6 +27,12 @@ impl So101Driver {
             arm: Arm::new(),
         })
     }
+
+    /// Parse and validate [`MANIFEST`] without building a driver. The `()` stands in for the
+    /// vendor config other drivers return, so the bindings can call every driver the same way.
+    pub fn parse_manifest() -> Result<(ArmManifest, ()), ManifestError> {
+        Ok((ArmManifest::from_text::<So101, DOF, MAX_SOLUTIONS>(MANIFEST)?, ()))
+    }
 }
 
 impl ArmDriver for So101Driver {
@@ -43,8 +48,8 @@ impl ArmDriver for So101Driver {
         Err(ArmError::NotSupported)
     }
 
-    fn read_state(&mut self, state_buffer: &mut [f64]) -> Result<(), ArmError> {
-        if state_buffer.len() < self.manifest.state_len() {
+    fn read_states(&mut self, buffer: &mut [f64], _deadline: f64) -> Result<usize, ArmError> {
+        if buffer.len() < self.manifest.state_len() {
             return Err(ArmError::BufferTooSmall);
         }
         Err(ArmError::NotSupported)
@@ -63,6 +68,20 @@ impl ArmDriver for So101Driver {
 
     fn arm_mut(&mut self) -> &mut dyn ArmMath {
         &mut self.arm
+    }
+}
+
+/// Run-time loading: `plugins/so101` exports this driver from a `cdylib`
+/// (`dexhal_plugin::export_plugin!`). The driver takes no configuration yet,
+/// so the config blob is ignored.
+#[cfg(feature = "plugin")]
+impl dexhal_plugin::PluginDriver for So101Driver {
+    fn create(_config: &[u8], _clock: dexhal::math::HostClock) -> Result<Self, ArmError> {
+        Self::new().map_err(|_| ArmError::Fault("so101 manifest is invalid"))
+    }
+
+    fn create_math(_config: &[u8]) -> Result<std::boxed::Box<dyn ArmMath>, ArmError> {
+        Ok(std::boxed::Box::new(Arm::<So101, DOF, MAX_SOLUTIONS>::new()))
     }
 }
 

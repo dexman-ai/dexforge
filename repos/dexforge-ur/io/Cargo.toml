@@ -1,0 +1,11 @@
+[package]
+name = "dexforge-ur-io"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "OS socket calls the UR driver needs that std lacks (poll); the only unsafe code in the UR repo."
+license = "BSD-3-Clause"
+
+[lib]
+name = "dexforge_ur_io"
+path = "src/lib.rs"

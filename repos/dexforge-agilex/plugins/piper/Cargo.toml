@@ -1,0 +1,17 @@
+[package]
+name = "dexforge-agilex-piper-plugin"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "dexhal plugin: Agilex Piper"
+license = "BSD-3-Clause"
+publish = false
+
+[lib]
+name = "dexforge_agilex_piper"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+dexforge-agilex-core = { path = "../../rust", features = ["plugin"] }
+dexhal-plugin = { path = "../../../../dexhal/plugin" }

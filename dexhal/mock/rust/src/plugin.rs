@@ -1,6 +1,6 @@
 //! Export of [`MockDriver`]`<`[`MockArm`]`, 6, 1>` as a `dexhal-plugin`.
 
-use dexhal::math::{Arm, ArmError, ArmMath};
+use dexhal::math::{Arm, ArmError, ArmMath, HostClock};
 use dexhal_plugin::{export_plugin, PluginDriver};
 
 use crate::{MockArm, MockDriver};
@@ -8,9 +8,10 @@ use crate::{MockArm, MockDriver};
 impl PluginDriver for MockDriver<MockArm, 6, 1> {
     /// `config` is empty, or `observer=<path>` to load a `.dexnext` torque
     /// observer from a file.
-    fn create(config: &[u8]) -> Result<Self, ArmError> {
-        let driver =
-            MockDriver::default_arm().map_err(|_| ArmError::Fault("mock manifest is invalid"))?;
+    fn create(config: &[u8], clock: HostClock) -> Result<Self, ArmError> {
+        let driver = MockDriver::default_arm()
+            .map_err(|_| ArmError::Fault("mock manifest is invalid"))?
+            .with_clock(clock);
         if config.is_empty() {
             return Ok(driver);
         }
@@ -22,8 +23,9 @@ impl PluginDriver for MockDriver<MockArm, 6, 1> {
         driver.with_torque_observer(Box::leak(bytes.into_boxed_slice()))
     }
 
-    fn create_math() -> Box<dyn ArmMath> {
-        Box::new(Arm::<MockArm, 6, 1>::new())
+    /// The model ignores the config (an observer does not change it).
+    fn create_math(_config: &[u8]) -> Result<Box<dyn ArmMath>, ArmError> {
+        Ok(Box::new(Arm::<MockArm, 6, 1>::new()))
     }
 }
 

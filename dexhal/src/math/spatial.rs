@@ -603,6 +603,7 @@ mod tests {
             [0.1, 0.2, 0.3, 0.0, 0.0, 0.0, 1.0]
         );
         assert!(transform_from_xyz_quat(&[0.0; 7]).is_err());
+        assert!(transform_from_xyz_quat(&[f64::NAN, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]).is_err());
 
         let off = [0.01, -0.02, 0.03, 0.1, 0.0, -0.2];
         let b = se3_offset(&a, &off);
@@ -651,6 +652,16 @@ mod tests {
         assert!(heavy_base[0].abs() < uniform[0].abs());
         assert!(heavy_base[6].abs() > uniform[6].abs());
         assert_eq!(damped_least_squares(&[[0.0; 8]; 6], &err, 0.02), [0.0; 8]);
+
+        let mut diag = [[0.0f64; 8]; 6];
+        for i in 0..6 {
+            diag[i][i] = 1.0 + i as f64;
+        }
+        let dq = damped_least_squares(&diag, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 1e-6);
+        for i in 0..6 {
+            assert!((dq[i] - 1.0).abs() < 1e-9);
+        }
+        assert_eq!(&dq[6..], &[0.0, 0.0]);
 
         // Non-diagonal SPD mass matrix on 7 active joints.
         let mut m = [[0.0f64; 8]; 8];

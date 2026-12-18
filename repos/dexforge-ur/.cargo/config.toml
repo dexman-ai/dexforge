@@ -1,0 +1,6 @@
+[alias]
+# Tests on URSim (never a real arm): local Docker / WSL unless UR_SIM is set;
+# refused when UR_SIM equals UR_REAL. Run `cargo build --workspace` first (one test loads the plugin DLLs).
+ursim = "test --workspace --features dexforge-ur-core/ursim,dexforge-ur-ur5-plugin/ursim --test ursim"
+# Acceptance suite on a real arm (UR_REAL required; see rust/tests/hardware).
+ur-hardware = "test -p dexforge-ur-core --features hardware --test hardware"
