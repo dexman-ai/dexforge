@@ -313,7 +313,7 @@ One script supports both. The deployment picks the mode with manifest `control_f
 
 *How the driver schedules config:*
 - **What becomes config:**
-  - the dexhal native setters: `set_payload_native`, `set_tcp_offset_native` and `set_gravity_native` go to block 1; `tare_wrench_native` sets command flag bit 0 [r7]
+  - the dexhal native setters: `set_payload_native`, `set_tcp_offset_native` and `set_gravity_native` go to block 1; `tare_wrench_native` sets command flag bit 0 [r7]; `set_wrench_deadband_native` goes to block 6
   - vendor commands: limits, detector parameters, test injection
   - *slow* `CoreCommand` fields: the reflex frame (block 2) and the admittance M/D/K and `task_frame` (block 4). The driver keeps a shadow copy of what it last sent and emits a config block only when these change (bitwise compare, NaN-safe). Because dexzero rewrites them every tick, that diff is what keeps them off the motion registers. The reflex thresholds are not in this group: they ride on every motion command. [r7]
   - The reflex action is not among them; it goes in its fixed register on every write.
@@ -443,6 +443,7 @@ Config blocks (each fits in one packet, so nothing is staged):
 | 3 | Admittance | M (6), D (6), K (6), `task_frame` pose (6) = 24 | — | Any mode; applied with no jump, keeping the integrator state |
 | 4 | Limits (backstop clamps) | joint speed (6), joint accel (6), linear speed and accel, rotational speed and accel = 16 | — | Any mode |
 | 5 | Test wrench injection | wrench (6), added to `get_tcp_force()` until cleared | — | Only if `TEST_INJECTION` is true; otherwise nack 1 |
+| 6 | Wrench deadband | per-axis deadband (6, base axes): `sign(w)·max(|w| − db, 0)` on the filtered wrench before the bias in cmds 40 and 50; 0 (the script's start value) disables it | — | Any mode. Set by `set_wrench_deadband_native`; the driver resends a nonzero value at `connect` |
 
 "Standstill" means every `|actual_qd|` is below `STANDSTILL_EPS` and the active command is Idle or a position hold; otherwise the script nacks with 2.
 
@@ -596,7 +597,7 @@ The shared driver is implemented in `rust/src/ur/`. Every model and variant uses
 | WI-31 contact and reflexes | done | Stop / yield / safety codes and the acknowledgement, verified on URSim with block 5 injection. |
 | WI-32 config plane | done | Blocks 1, 2, 4 and 5, tare and setters. Per-robot calibration comes from a saved model file instead of reading `calibration.conf` (deviation 1). |
 | WI-33 gripper | implemented, untested | URSim has no Robotiq; only the program compiles and runs. Needs hardware. |
-| WI-34 Cartesian / admittance | done (URSim) | 31 and 21 are verified. Wrench (40): v = F/D, and an opposite `F_virt` cancels the wrench. Admittance (50) is declared (`cartesian_admittance: true`) and verified on URSim: hold, 10 N at K 1000 → 1.00 cm, F_virt cancel, K 1000 → 500 mid-stream without a jump, task-frame change, line trace, release; 0 overruns. The `target_wrench` sign was fixed to dexhal's `F_virt` (the bias is `-F_virt`); dexzero's `test_hw_ursim.py` checks it. Hardware and dexzero latency-injection tests are still open; see deviation 6. |
+| WI-34 Cartesian / admittance | done (URSim) | 31 and 21 are verified. Wrench (40): v = F/D, and an opposite `F_virt` cancels the wrench. Admittance (50) is declared (`cartesian_admittance: true`) and verified on URSim: hold, 10 N at K 1000 → 1.00 cm, F_virt cancel, K 1000 → 500 mid-stream without a jump, task-frame change, line trace, release; 0 overruns. The `target_wrench` sign was fixed to dexhal's `F_virt` (the bias is `-F_virt`); dexzero's `test_hw_ursim.py` checks it. Hardware and dexzero latency-injection tests are still open; see deviation 6. The block-6 wrench deadband (cmds 40 and 50; `F_virt` not deadbanded) and the ramped, additive cmd-40 feedforward are verified on URSim. |
 | WI-35 waypoints | done (URSim) | Selected when `control_freq_hz` < `ur.controller_freq_hz` (`WAYPOINT_PERIOD` = 1 / `control_freq_hz`). Verified at 100 Hz: joint ramp smooth to within URSim's clock slips, Cartesian pose + rotation, admittance in waypoint mode with a stiffness change; 0 overruns. See deviation 7. |
 | WI-36 manifests | done | Includes `ur:` as the last section, plus the aux labels. `latency` values are not measured yet. |
 | WI-37 plugins | done | The variants are exported with `export_plugin!`; `forbid(unsafe_code)` is kept in the core crate. |
@@ -828,7 +829,7 @@ Deviations from the WIs:
 
 **WI-34: Cartesian servo and native M-D-K admittance** (D2, D3, D4, phase 3).
 - **Cartesian servo (31):** with the D3 fixes.
-- **Wrench (40):** K = 0 admittance with a wrench bias (`-target_wrench`).
+- **Wrench (40):** K = 0 admittance with a wrench bias (`-target_wrench`). The feedforward twist (`target_twist`) is added to the admittance velocity, ramped at the Cartesian accelerations like cmd 21 (state shared with cmd 21, seeded from the actual TCP speed on entry), so a hand on the arm adds to a commanded motion (kinesthetic guidance during teleop).
 - **Admittance (50):** the M-D-K integrator in `task_frame`. Gains and frame come together in block 4, applied in one cycle with no jump. Speed path only.
 - Declare `native.cartesian_admittance: true` only after it passes dexzero's latency-injection and stability tests, and the hardware shows no cycle overruns.
 

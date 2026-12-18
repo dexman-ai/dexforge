@@ -7,9 +7,16 @@ gripper and button 1 closes it; releasing a button stops the gripper where it
 is. Ctrl+C idles the arm and disconnects. `--record SECS` writes every state
 sample with its input and command to a CSV once motion starts.
 
+`--mode wrench` makes the arm compliant while it is driven, as dexware's
+teleop was: the twist goes out as the feedforward of a `CartesianWrench`
+command with a zero target wrench, so the controller adds the velocity of its
+own admittance (`--damping`, `--mass`) to it and the arm can also be guided by
+hand. The wrench is tared at start and `--deadband` is set on the driver.
+
     python teleop.py path/to/plugin.dll --config "host=192.168.1.10"
     python teleop.py path/to/plugin.dll --config "host=127.0.0.1" --demo 5
     python teleop.py path/to/plugin.dll --config "host=192.168.1.10" --record 5
+    python teleop.py path/to/plugin.dll --config "host=192.168.1.10" --mode wrench
 
 The plugin is loaded through the dexhal plugin C ABI with ctypes, so the tool
 works with any driver plugin and needs no Rust bindings.
@@ -36,10 +43,15 @@ STATE_FAULT_CODE = 54
 STATE_OVERRIDE_CODE = 60
 CMD_CONTROL_MODE = 0
 CMD_TARGET_TWIST = 40
+CMD_TARGET_WRENCH = 46
+CMD_TASK_FRAME = slice(52, 59)
+CMD_TASK_DAMPING_B = 65
+CMD_TASK_MASS_M = 71
 CMD_GRIPPER_TARGET_WIDTH = 106
 CMD_TIMESTAMP = 109
 CMD_HW_TIMESTAMP = 110
 CARTESIAN_TWIST = 5.0
+CARTESIAN_WRENCH = 6.0
 TIMEOUT = 6
 
 
@@ -79,6 +91,7 @@ class FfiResult(C.Structure):
 
 
 STATUS = {1: "not supported", 2: "model error", 3: "buffer too small", 4: "fault", 5: "panic", 6: "timeout"}
+NOT_SUPPORTED = 1
 BUFFER_TOO_SMALL = 3
 
 _drv = C.c_void_p
@@ -99,6 +112,15 @@ class VTable(C.Structure):
         ("disconnect", C.CFUNCTYPE(FfiResult, _drv)),
         ("read_states", C.CFUNCTYPE(FfiResult, _drv, _buf, C.c_size_t, C.c_double, C.POINTER(C.c_size_t))),
         ("write_command", C.CFUNCTYPE(FfiResult, _drv, _buf, C.c_size_t)),
+        ("set_payload", C.c_void_p),
+        ("set_tcp_offset", C.c_void_p),
+        ("set_gravity", C.c_void_p),
+        ("set_calibration", C.c_void_p),
+        ("clear_calibration", C.c_void_p),
+        ("set_ik_max_joint_step", C.c_void_p),
+        ("clear_faults", C.c_void_p),
+        ("tare_wrench_native", C.CFUNCTYPE(FfiResult, _drv)),
+        ("set_wrench_deadband_native", C.CFUNCTYPE(FfiResult, _drv, C.POINTER(C.c_double * 6))),
     ]
 
 
@@ -125,6 +147,9 @@ class Arm:
         self.state = (C.c_double * self.BUF)(*([math.nan] * self.BUF))
         self.state_len = 64  # CoreState::LEN; grown to the manifest's state_len on first read
         self.cmd = (C.c_double * self.BUF)(*([math.nan] * self.BUF))
+        # (mass, damping) of the controller's admittance: `write` then sends
+        # the twist as a `CartesianWrench` feedforward
+        self.admittance = None
         handle = _drv()
         cfg = config.encode()
         self._check(self.vt.driver_create(cfg, len(cfg), self.clock, C.byref(handle)), "create")
@@ -141,6 +166,22 @@ class Arm:
 
     def disconnect(self):
         self._check(self.vt.disconnect(self.handle), "disconnect")
+
+    def tare_wrench(self):
+        """False when the driver has no native tare."""
+        r = self.vt.tare_wrench_native(self.handle)
+        if r.status == NOT_SUPPORTED:
+            return False
+        self._check(r, "tare_wrench_native")
+        return True
+
+    def set_wrench_deadband(self, deadband):
+        """False when the driver applies no deadband of its own."""
+        r = self.vt.set_wrench_deadband_native(self.handle, C.byref((C.c_double * 6)(*deadband)))
+        if r.status == NOT_SUPPORTED:
+            return False
+        self._check(r, "set_wrench_deadband_native")
+        return True
 
     def read(self, wait=0.0, collect=None):
         """Drain every pending sample, keeping the newest in `self.state`: a
@@ -166,12 +207,23 @@ class Arm:
                 collect.append(self.state[: self.state_len])
 
     def write(self, twist=None, gripper_width=math.nan, hw_timestamp=math.nan):
-        """Twist command, or idle when `twist` is None. Returns the
+        """Twist command (with `admittance`, the feedforward of a zero-wrench
+        `CartesianWrench`), or idle when `twist` is None. Returns the
         command's `cmd_timestamp` (host clock)."""
         c = self.cmd
-        c[CMD_CONTROL_MODE] = math.nan if twist is None else CARTESIAN_TWIST
+        wrench = twist is not None and self.admittance is not None
+        if twist is None:
+            c[CMD_CONTROL_MODE] = math.nan
+        else:
+            c[CMD_CONTROL_MODE] = CARTESIAN_WRENCH if wrench else CARTESIAN_TWIST
         for i in range(6):
             c[CMD_TARGET_TWIST + i] = math.nan if twist is None else twist[i]
+            c[CMD_TARGET_WRENCH + i] = 0.0 if wrench else math.nan
+            c[CMD_TASK_MASS_M + i] = self.admittance[0][i] if wrench else math.nan
+            c[CMD_TASK_DAMPING_B + i] = self.admittance[1][i] if wrench else math.nan
+        # base axes
+        for i in range(CMD_TASK_FRAME.start, CMD_TASK_FRAME.stop):
+            c[i] = math.nan
         c[CMD_GRIPPER_TARGET_WIDTH] = gripper_width
         c[CMD_HW_TIMESTAMP] = hw_timestamp
         c[CMD_TIMESTAMP] = stamp = self.clock()
@@ -410,6 +462,19 @@ def run(arm, dev, args, rec):
         time.sleep(max(0.0, nxt - time.perf_counter()))
 
 
+def _six(parser, flag, text):
+    """`force,torque` expanded to six values, or six values as given."""
+    try:
+        v = [float(x) for x in text.split(",")]
+    except ValueError:
+        parser.error(f"{flag}: not numbers: {text!r}")
+    if len(v) == 2:
+        v = [v[0]] * 3 + [v[1]] * 3
+    if len(v) != 6 or not all(math.isfinite(x) and x >= 0 for x in v):
+        parser.error(f"{flag}: two or six finite values >= 0, not {text!r}")
+    return v
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("plugin", help="dexhal driver plugin library (.dll / .so)")
@@ -430,7 +495,29 @@ def main():
     p.add_argument("--demo", type=float, metavar="SECS", help="scripted input instead of a SpaceMouse")
     p.add_argument("--record", type=float, metavar="SECS", help="record SECS of every state sample once motion starts")
     p.add_argument("--record-file", default=None, help="CSV path (default teleop_<time>.csv)")
+    p.add_argument(
+        "--mode", choices=("twist", "wrench"), default="twist",
+        help="twist: stiff CartesianTwist; wrench: compliant CartesianWrench, also guidable by hand",
+    )
+    p.add_argument(
+        "--damping", default="5,0.2",
+        help="wrench mode: admittance damping, N s/m and N m s/rad (force,torque or six values); "
+        "the default is dexware's admittance 1",
+    )
+    p.add_argument(
+        "--mass", default="1,0.04",
+        help="wrench mode: admittance mass, kg and kg m^2 (force,torque or six values); keep it well above "
+        "the tool's mass, or the tool's inertia in the force reading makes the arm buzz",
+    )
+    p.add_argument(
+        "--deadband", default="3,0.5",
+        help="wrench mode: external-wrench deadband, N and N m (force,torque or six values)",
+    )
     args = p.parse_args()
+    admittance = deadband = None
+    if args.mode == "wrench":
+        admittance = (_six(p, "--mass", args.mass), _six(p, "--damping", args.damping))
+        deadband = _six(p, "--deadband", args.deadband)
 
     rec = None
     if args.record:
@@ -441,6 +528,13 @@ def main():
     try:
         arm.connect()
         try:
+            if admittance:
+                # at rest after connect: the start pose is the zero wrench
+                if not arm.tare_wrench():
+                    print("warning: the driver has no native wrench tare")
+                if not arm.set_wrench_deadband(deadband):
+                    print("warning: the driver applies no wrench deadband")
+                arm.admittance = admittance
             run(arm, dev, args, rec)
         except KeyboardInterrupt:
             pass

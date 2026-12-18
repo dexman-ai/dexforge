@@ -715,6 +715,17 @@ pub trait ArmDriver: Send {
         Err(ArmError::NotSupported)
     }
 
+    /// Set the per-axis deadband (N, N·m; base axes, at the TCP) that the
+    /// robot controller applies to the measured external wrench in its own
+    /// compliance (native Cartesian wrench, impedance and admittance modes),
+    /// after the tare: `sign(w) · max(|w| − deadband, 0)`. `target_wrench`
+    /// (`F_virt`) is not affected. Zero disables it. Kept across
+    /// `connect` / `disconnect`. `NotSupported`: the controller has no native
+    /// compliance, or applies no deadband.
+    fn set_wrench_deadband_native(&mut self, _deadband: &[f64; 6]) -> Result<(), ArmError> {
+        Err(ArmError::NotSupported)
+    }
+
     /// Escape hatch for vendor features outside the contract (e.g. manual
     /// brake release during commissioning).
     ///

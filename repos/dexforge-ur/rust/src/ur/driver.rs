@@ -245,6 +245,8 @@ struct Shadow {
     payload_tcp_gravity: [f64; 19],
     /// Block 3, as last acknowledged or queued.
     admittance: Option<[f64; 24]>,
+    /// Block 6; pushed at `connect` when nonzero (the script starts at 0).
+    wrench_deadband: [f64; 6],
 }
 
 impl Shadow {
@@ -255,6 +257,7 @@ impl Shadow {
             b
         },
         admittance: None,
+        wrench_deadband: [0.0; 6],
     };
 }
 
@@ -1000,6 +1003,10 @@ impl<V: UrVariant<MAX>, const MAX: usize> UrDriver<V, MAX> {
             let b = self.shadow.payload_tcp_gravity;
             self.send_config(block::PAYLOAD_TCP_GRAVITY, &b)?;
         }
+        if self.shadow.wrench_deadband.iter().any(|&v| v != 0.0) {
+            let b = self.shadow.wrench_deadband;
+            self.send_config(block::WRENCH_DEADBAND, &b)?;
+        }
         self.check_model()?;
         self.check_calibration(&controller)
     }
@@ -1623,6 +1630,23 @@ impl<V: UrVariant<MAX>, const MAX: usize> ArmDriver for UrDriver<V, MAX> {
                 r => return r,
             }
         }
+    }
+
+    /// Block 6, applied by the script to the filtered wrench before the
+    /// bias in `CMD_WRENCH` and `CMD_ADMITTANCE`; accepted while moving.
+    /// While disconnected it is kept for `connect`.
+    fn set_wrench_deadband_native(&mut self, deadband: &[f64; 6]) -> Result<(), ArmError> {
+        if !deadband.iter().all(|v| v.is_finite()) {
+            return Err(ModelError::NonFinite.into());
+        }
+        if deadband.iter().any(|&v| v < 0.0) {
+            return Err(ArmError::Fault("wrench deadband must not be negative"));
+        }
+        if self.link.is_some() {
+            self.send_config(block::WRENCH_DEADBAND, deadband)?;
+        }
+        self.shadow.wrench_deadband = *deadband;
+        Ok(())
     }
 
     fn clear_faults(&mut self) -> Result<(), ArmError> {

@@ -316,6 +316,11 @@ impl ArmDriver for LoadedDriver {
         unsafe { (self.vtable.tare_wrench_native)(self.handle).into_result() }
     }
 
+    fn set_wrench_deadband_native(&mut self, deadband: &[f64; 6]) -> Result<(), ArmError> {
+        // SAFETY: live handle and valid pointer.
+        unsafe { (self.vtable.set_wrench_deadband_native)(self.handle, deadband).into_result() }
+    }
+
     fn handle_vendor_command(
         &mut self,
         cmd_name: &str,

@@ -245,6 +245,16 @@ unsafe extern "C" fn tare_wrench_native<T: PluginDriver>(d: *mut c_void) -> FfiR
     guard(|| unsafe { driver::<T>(d) }.tare_wrench_native())
 }
 
+unsafe extern "C" fn set_wrench_deadband_native<T: PluginDriver>(
+    d: *mut c_void,
+    deadband: *const [f64; 6],
+) -> FfiResult {
+    guard(|| {
+        // SAFETY: live handle and valid pointer.
+        unsafe { driver::<T>(d).set_wrench_deadband_native(&*deadband) }
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 unsafe extern "C" fn vendor_command<T: PluginDriver>(
     d: *mut c_void,
@@ -566,6 +576,7 @@ pub const fn vtable<T: PluginDriver>() -> PluginVTable {
         set_ik_max_joint_step: set_ik_max_joint_step::<T>,
         clear_faults: clear_faults::<T>,
         tare_wrench_native: tare_wrench_native::<T>,
+        set_wrench_deadband_native: set_wrench_deadband_native::<T>,
         vendor_command: vendor_command::<T>,
         math_create: math_create::<T>,
         math_destroy,

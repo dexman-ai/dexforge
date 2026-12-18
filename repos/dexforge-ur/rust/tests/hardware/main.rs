@@ -67,6 +67,9 @@ impl ArmDriver for Arm {
     fn tare_wrench_native(&mut self) -> Result<(), ArmError> {
         self.0.tare_wrench_native()
     }
+    fn set_wrench_deadband_native(&mut self, deadband: &[f64; 6]) -> Result<(), ArmError> {
+        self.0.set_wrench_deadband_native(deadband)
+    }
     fn handle_vendor_command(
         &mut self,
         name: &str,

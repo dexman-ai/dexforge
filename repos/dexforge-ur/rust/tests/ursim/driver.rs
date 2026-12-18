@@ -301,6 +301,49 @@ fn ursim_end_to_end() {
         .sqrt();
     println!("wrench mode, 10 N with -10 N F_virt: moved {d:.5} m");
     assert!(d < 1e-3, "an opposite F_virt cancels the measured wrench");
+
+    // a commanded twist adds to the hand-guided motion (ramped, no jump)
+    rig.idle(0.4);
+    // (net -10 N: down, away from the top of the workspace the +z tests reached)
+    let mut vx_max_step: f64 = 0.0;
+    let mut last_vx = f64::NAN;
+    let s = rig.run(0.6, |_, s| {
+        if last_vx.is_finite() {
+            vx_max_step = vx_max_step.max((s.tcp_twist[0] - last_vx).abs());
+        }
+        last_vx = s.tcp_twist[0];
+        let mut c = wrench_mode(-20.0);
+        c.target_twist = [0.04, 0.0, 0.0, 0.0, 0.0, 0.0];
+        c
+    });
+    println!(
+        "wrench mode, -10 N + 4 cm/s x: v ({:+.4}, {:+.4}) m/s (expect 0.04, -0.05), max dvx {:.4}/tick",
+        s.tcp_twist[0], s.tcp_twist[2], vx_max_step
+    );
+    assert!((s.tcp_twist[0] - 0.04).abs() < 0.01, "feedforward");
+    assert!((s.tcp_twist[2] + 0.05).abs() < 0.01, "admittance adds");
+    assert!(vx_max_step < 0.01, "ramped feedforward, step {vx_max_step}");
+
+    // the native deadband is taken off the measured wrench, not F_virt
+    rig.idle(0.4);
+    rig.d
+        .set_wrench_deadband_native(&[4.0, 4.0, 4.0, 0.5, 0.5, 0.5])
+        .expect("deadband");
+    let s = rig.run(0.6, |_, _| wrench_mode(0.0));
+    println!(
+        "wrench mode, 10 N, 4 N deadband: vz {:+.4} m/s (expect ~0.03)",
+        s.tcp_twist[2]
+    );
+    assert!((s.tcp_twist[2] - 0.03).abs() < 0.01, "deadband");
+    let p = rig.idle(0.4).tcp_pose;
+    let s = rig.run(0.5, |_, _| wrench_mode(-6.0));
+    let d = dist3(&s.tcp_pose, &p);
+    println!("wrench mode, 10 N, 4 N deadband, -6 N F_virt: moved {d:.5} m");
+    assert!(d < 1e-3, "F_virt is not deadbanded");
+    rig.idle(0.4);
+    rig.d
+        .set_wrench_deadband_native(&[0.0; 6])
+        .expect("clear deadband");
     rig.vendor("test_wrench", &f64s(&[0.0; 6]))
         .expect("clear injection");
     rig.idle(0.4);
@@ -563,6 +606,22 @@ fn ursim_admittance() {
     let d = dist3(&s.tcp_pose, &p0);
     println!("admittance 10 N with -10 N F_virt: offset {d:.5} m");
     assert!(d < 1.5e-3, "offset {d}");
+
+    // --- 10 N with a 4 N native deadband: (10 - 4)/K = 6 mm -----------------------
+    rig.d
+        .set_wrench_deadband_native(&[4.0, 4.0, 4.0, 0.5, 0.5, 0.5])
+        .expect("deadband");
+    let s = rig.run(1.2, |_, _| admittance(p0, gains(1000.0), NAN7, [0.0; 6]));
+    let dz = s.tcp_pose[2] - p0[2];
+    println!("admittance 10 N, 4 N deadband: dz {dz:+.4} m (expect +0.0060)");
+    assert!((dz - 0.006).abs() < 1.5e-3, "dz {dz}");
+    rig.d
+        .set_wrench_deadband_native(&[0.0; 6])
+        .expect("clear deadband");
+    assert!(rig
+        .d
+        .set_wrench_deadband_native(&[-1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        .is_err());
 
     // --- stiffness change mid-stream (config cycle): 2 cm, no jump -----------------
     rig.run(1.0, |_, _| admittance(p0, gains(1000.0), NAN7, [0.0; 6]));

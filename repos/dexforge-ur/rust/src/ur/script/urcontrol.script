@@ -297,6 +297,9 @@ def ur_start():
   adm_m = DEFAULT_ADMITTANCE_MASS
   adm_d = DEFAULT_ADMITTANCE_DAMPING
   adm_k = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  # per-axis deadband on the wrench driving CMD_WRENCH / CMD_ADMITTANCE
+  wrench_db = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  wrench_db_on = False
   task_rot = p[0, 0, 0, 0, 0, 0]
   task_base = True
   adm_r = adm_mask(adm_m, adm_d)
@@ -311,7 +314,8 @@ def ur_start():
   servo_alpha = ema_alpha(SERVO_FILTER_TAU)
   servo_e = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
   servo_reset = True
-  # commanded twist of cmd 21, ramped at the Cartesian accelerations
+  # commanded twist of cmd 21 (and the feedforward of cmd 40), ramped at the
+  # Cartesian accelerations
   speedl_v = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
   cart_lim = [DEFAULT_LINEAR_SPEED, DEFAULT_LINEAR_ACCEL, DEFAULT_ROTATIONAL_SPEED, DEFAULT_ROTATIONAL_ACCEL]
   injected = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
@@ -470,6 +474,13 @@ def ur_start():
             injected = c0
           else:
             result = RESULT_UNKNOWN
+          #ur:end
+        elif block == BLOCK_WRENCH_DEADBAND:
+          if min(c0) < 0:
+            result = RESULT_INVALID
+          else:
+            wrench_db = c0
+            wrench_db_on = max(c0) > 0
           #ur:end
         else:
           result = RESULT_UNKNOWN
@@ -677,19 +688,32 @@ def ur_start():
       reachable = ur_servol(servo_pose, servo_q, servo_e, ff, cart_lim, joint_speed, joint_accel_max)
     elif exec_type == CMD_WRENCH:
       # K = 0 admittance driven by (wrench - bias), both in base axes,
-      # integrated in the task frame
-      adm_v = adm_vel(adm_x, adm_v, rotate6(ema - bias, pose_inv(task_rot)), adm_m, adm_d, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], adm_r, adm_rp, dt)
-      reachable = ur_speedl(rotate6(adm_v, task_rot) + ff, cart_lim, joint_speed, joint_accel_max)
+      # integrated in the task frame; the feedforward twist is ramped like
+      # cmd 21, so a hand on the arm adds to a commanded motion
+      ext = ema
+      if wrench_db_on:
+        ext = deadband_axes(ema, wrench_db)
+      #ur:end
+      adm_v = adm_vel(adm_x, adm_v, rotate6(ext - bias, pose_inv(task_rot)), adm_m, adm_d, [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], adm_r, adm_rp, dt)
+      speedl_v = ramp_twist(speedl_v, clamp_twist(ff, cart_lim), cart_lim, dt)
+      reachable = ur_speedl(rotate6(adm_v, task_rot) + speedl_v, cart_lim, joint_speed, joint_accel_max)
+      if not reachable:
+        speedl_v = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+      #ur:end
     elif exec_type == CMD_ADMITTANCE:
       # M-D-K deflection added to the Cartesian servo target (D2)
       # (the rotations are skipped for a base-aligned task frame: cycle budget)
+      ext = ema
+      if wrench_db_on:
+        ext = deadband_axes(ema, wrench_db)
+      #ur:end
       if task_base:
-        adm_v = adm_vel(adm_x, adm_v, ema - bias, adm_m, adm_d, adm_k, adm_r, adm_rp, dt)
+        adm_v = adm_vel(adm_x, adm_v, ext - bias, adm_m, adm_d, adm_k, adm_r, adm_rp, dt)
         adm_x = adm_r * (adm_x + adm_v * dt)
         deflection = adm_x
         deflection_rate = adm_v
       else:
-        adm_v = adm_vel(adm_x, adm_v, rotate6(ema - bias, pose_inv(task_rot)), adm_m, adm_d, adm_k, adm_r, adm_rp, dt)
+        adm_v = adm_vel(adm_x, adm_v, rotate6(ext - bias, pose_inv(task_rot)), adm_m, adm_d, adm_k, adm_r, adm_rp, dt)
         adm_x = adm_r * (adm_x + adm_v * dt)
         deflection = rotate6(adm_x, task_rot)
         deflection_rate = rotate6(adm_v, task_rot)

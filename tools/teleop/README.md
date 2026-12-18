@@ -27,6 +27,23 @@ python teleop.py <plugin.dll> --config "host=192.168.1.10"
   gripper's range. Button 1 closes. Releasing a button holds the current width.
   Drivers without a gripper ignore these commands.
 - **Exit.** Ctrl+C idles the arm, then disconnects.
+- **Compliance.** `--mode wrench` makes the arm compliant while it is driven,
+  so it can also be guided by hand (kinesthetic teaching), as in dexware. The
+  twist goes out as the feedforward of a base-frame `CartesianWrench` with a
+  zero target wrench, and the controller adds the velocity of its own
+  admittance to it. At start the wrench is tared (keep the tool clear) and the
+  deadband is set on the driver; a driver without these prints a warning. The
+  UR driver supports it; other drivers may refuse `CartesianWrench`.
+
+  | Option | Default | Meaning |
+  |---|---|---|
+  | `--damping` | 5, 0.2 | Admittance damping (N·s/m, N·m·s/rad): a 10 N push moves the tool at 2 m/s. This is dexware's admittance 1; raise it for a stiffer feel |
+  | `--mass` | 1, 0.04 | Admittance mass (kg, kg·m²): the push reaches its speed with a time constant of mass / damping (0.2 s). Keep it well above the tool's mass: the flange sensor also reads the tool's inertia, so a light or zero mass closes a fast loop and the arm buzzes (about 34 Hz on a UR3e with a gripper). Raise it if the arm still buzzes |
+  | `--deadband` | 3, 0.5 | Per-axis deadband on the external wrench (N, N·m), so sensor noise and small forces don't drift the arm |
+
+  Each takes `force,torque` or six values (x, y, z, rx, ry, rz in base axes).
+  Zero damping and zero mass make that axis stiff, e.g. `--damping 5,5,5,0,0,0
+  --mass 1,1,1,0,0,0` lets the hand translate the tool but not rotate it.
 - **Without a device.** `--demo SECS` replaces the SpaceMouse with a scripted
   slow circle in the horizontal plane plus one open/close. Use it to check a
   plugin end to end, e.g. against URSim:
@@ -84,7 +101,7 @@ Add `--record 5` to any of these to capture a CSV of the result for comparison.
 
 ## Plugin loading
 
-The plugin is loaded through the dexhal plugin C ABI (ABI 5, contract 0.5) with
+The plugin is loaded through the dexhal plugin C ABI (ABI 8, contract 0.5) with
 `ctypes`. The driver is given the library's own exported `dexhal_perf_counter`
 as its host clock, so its timestamps are on the `time.perf_counter()` timebase.
 Reading the device uses `pywinusb`, so device input is Windows only; `--demo`

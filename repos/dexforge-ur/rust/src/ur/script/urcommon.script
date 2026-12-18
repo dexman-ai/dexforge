@@ -199,6 +199,21 @@ def deadband6(w, force, torque):
   return concat(lin, ang)
 #ur:end
 
+## Per-axis deadband: sign(w) * max(|w| - db, 0)
+def deadband_axes(w, db):
+  out = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  i = 0
+  while i < 6:
+    if w[i] > db[i]:
+      out[i] = w[i] - db[i]
+    elif w[i] < -db[i]:
+      out[i] = w[i] + db[i]
+    #ur:end
+    i = i + 1
+  #ur:end
+  return out
+#ur:end
+
 ## Cubic Hermite segment from 0 (velocity v0) to x1 (velocity v1) over dur,
 ## evaluated t after its start: hermite_x is the position, hermite_v the
 ## velocity. Past the end it extrapolates with v1 for at most one more segment

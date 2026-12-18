@@ -140,6 +140,9 @@ pub mod block {
     pub const LIMITS: i32 = 4;
     /// Wrench added to `get_tcp_force()` (6); only with `TEST_INJECTION`.
     pub const TEST_INJECTION: i32 = 5;
+    /// Per-axis deadband (6, base axes) on the filtered wrench driving
+    /// `CMD_WRENCH` and `CMD_ADMITTANCE`; accepted while moving.
+    pub const WRENCH_DEADBAND: i32 = 6;
 
     /// Payload length of block `id`, or `None` for an unknown block.
     pub const fn len(id: i32) -> Option<usize> {
@@ -149,6 +152,7 @@ pub mod block {
             ADMITTANCE => Some(24),
             LIMITS => Some(16),
             TEST_INJECTION => Some(6),
+            WRENCH_DEADBAND => Some(6),
             _ => None,
         }
     }
@@ -280,6 +284,7 @@ pub const SCRIPT_CONSTANTS: &[(&str, i32)] = &[
     ("BLOCK_ADMITTANCE", block::ADMITTANCE),
     ("BLOCK_LIMITS", block::LIMITS),
     ("BLOCK_TEST_INJECTION", block::TEST_INJECTION),
+    ("BLOCK_WRENCH_DEADBAND", block::WRENCH_DEADBAND),
     ("RESULT_OK", config_result::OK),
     ("RESULT_UNKNOWN", config_result::UNKNOWN),
     ("RESULT_NOT_ALLOWED", config_result::NOT_ALLOWED),
@@ -324,10 +329,10 @@ mod tests {
             assert!(in_range(start) && in_range(start + 5));
         }
         assert_eq!(input_double::CONFIG_PAYLOAD + input_double::COUNT, END);
-        for id in 1..=5 {
+        for id in 1..=6 {
             assert!(block::len(id).unwrap() <= input_double::COUNT);
         }
-        assert_eq!(block::len(6), None);
+        assert_eq!(block::len(7), None);
     }
 
     #[test]

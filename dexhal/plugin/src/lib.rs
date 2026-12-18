@@ -71,7 +71,7 @@ pub use host::{LoadedDriver, LoadedMath, Plugin, PluginError};
 /// v7: `math_create` takes the driver's config blob, so the planner's model
 /// is configured like the driver's (e.g. from the same saved model file);
 /// `tare_wrench_native`.
-/// v8: `math_tcp_offset`.
+/// v8: `math_tcp_offset`, `set_wrench_deadband_native`.
 pub const ABI_VERSION: u32 = 8;
 
 /// Name of the entry point a driver library exports (an [`EntryFn`]).
@@ -642,6 +642,9 @@ pub struct PluginVTable {
     pub clear_faults: unsafe extern "C" fn(driver: *mut c_void) -> FfiResult,
     /// [`ArmDriver::tare_wrench_native`](dexhal::math::ArmDriver::tare_wrench_native).
     pub tare_wrench_native: unsafe extern "C" fn(driver: *mut c_void) -> FfiResult,
+    /// [`ArmDriver::set_wrench_deadband_native`](dexhal::math::ArmDriver::set_wrench_deadband_native).
+    pub set_wrench_deadband_native:
+        unsafe extern "C" fn(driver: *mut c_void, deadband: *const [f64; 6]) -> FfiResult,
     /// Writes the reply length to `out_len`.
     pub vendor_command: unsafe extern "C" fn(
         driver: *mut c_void,
