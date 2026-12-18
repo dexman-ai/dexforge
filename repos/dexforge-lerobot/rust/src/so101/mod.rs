@@ -1,4 +1,6 @@
-//! Five-joint SO-ARM101 (the physical arm; gripper jaw excluded), a standalone five-joint model.
+//! Five-joint SO-ARM101 (the physical arm), a standalone five-joint model. The gripper jaw is not one of
+//! the five joints: the model excludes it, and the driver carries it the way the UR driver carries its
+//! gripper (`vendor.rs`: the manifest's `so101:` section, `convert.rs`: width and counts).
 //!
 //! `generated_dynamics.rs` is generated from `so101.urdf` by
 //! `codegen/generate_dynamics.py` (the chain comes from `codegen/make_chain.py`); `model.rs`
@@ -8,9 +10,11 @@
 //! the *unmodified* upstream URDF (`codegen/generate_reference_data.py`).
 
 pub mod arm;
+pub mod convert;
 pub mod driver;
 pub mod generated_dynamics;
 pub mod model;
+pub mod vendor;
 
 /// The entry points every arm module exposes (`fk`, `solve`, `TolerancePolicy`), so generic
 /// consumers such as the simulator bindings treat this arm like the scaffolded ones. `solve`
@@ -44,7 +48,9 @@ pub mod ik_solver {
 }
 
 pub use arm::{So101, DOF, MAX_SOLUTIONS};
-pub use driver::{So101Driver, MANIFEST};
+pub use convert::{GripperCounts, GripperScale, GRIPPER_HOLD};
+pub use driver::{InitError, So101Driver, MANIFEST};
+pub use vendor::{GripperModel, So101Config};
 
 #[cfg(test)]
 mod dynamics_parity {

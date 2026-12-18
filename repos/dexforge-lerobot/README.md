@@ -12,7 +12,8 @@ cargo test --manifest-path repos/dexforge-lerobot/Cargo.toml
 ## Layout
 
 One module, `so101`: a standalone **five-joint** arm (`shoulder_pan` .. `wrist_roll`; the gripper
-jaw is not part of it). `So101: ArmModel<5, 16>`, `So101Driver`, `manifest.yaml`.
+jaw is not one of the joints, the driver carries it the way the UR driver carries its gripper).
+`So101: ArmModel<5, 16>`, `So101Driver`, `manifest.yaml`.
 
 | File | What it is |
 | :--- | :--- |
@@ -20,6 +21,7 @@ jaw is not part of it). `So101: ArmModel<5, 16>`, `So101Driver`, `manifest.yaml`
 | `codegen/make_chain.py` | Writes the five-joint chain (`codegen/so101_chain.py`) from the URDF, in the layout the dynamics generator reads. |
 | `model.rs` | Hand-written: the generated functions plus numeric IK (`solve`, `solve_nearest`). |
 | `arm.rs`, `driver.rs`, `manifest.yaml` | Hand-written `ArmModel`, `So101Driver` and manifest. |
+| `vendor.rs`, `convert.rs` | The jaw, in the UR driver's gripper format (`dexforge-ur`: `ur::vendor`, `ur::convert`). `vendor.rs` parses the manifest's trailing `so101:` section (`gripper: jaw`, open / closed endpoint ticks, speed and force ranges). `convert.rs` is `GripperScale`: `gripper_width` (m) and `gripper_target_width` / speed / force <-> servo counts. `So101Driver::gripper_scale` builds it from the manifest. |
 | `dynamics_test_data.*`, `reference_data.*` | Generated Pinocchio ground truth (see Regenerating). |
 
 ### Why the IK is numeric
@@ -82,7 +84,13 @@ the measured effect of those changes is <= 1.6e-5 on FK and <= 4.3e-6 N*m on the
 * **Hardware I/O.** `So101Driver` has the manifest and buffer contract, but `connect`,
   `read_states` and `write_command` return `ArmError::NotSupported`. The real arm is Feetech
   STS3215 servos on a serial bus, normally driven from Python by LeRobot; no Rust driver exists.
-  Physics simulation is not part of dexforge.
+  Physics simulation is not part of dexforge. The jaw is declared and has its conversion
+  (`GripperScale`), but nothing reads or moves it yet, and `gripper_has_object` is not produced:
+  closing on an object (stall detection, squeeze) is the hardware scripts' job, not this crate's.
+* **Jaw values.** The endpoints in the `so101:` section (3324 open, 1900 closed ticks) are one
+  arm's (LeRobot calibration `my_follower`, jaw 97.8 / 2.0 on its 0..100 scale); calibrate yours.
+  `gripper.max_width` (0.07 m), `gripper.max_force` (20 N) and the speed / force ranges are
+  assumed placeholders, never measured.
 * **Manifest values.** `limits.velocity` / `limits.effort` are the URDF's CAD placeholders
   (10 rad/s, 10 N*m), not STS3215 ratings; the control rate, latency and acceleration limit are
   assumed simulation defaults. All are marked in `rust/manifest.yaml`. Replace them before any
