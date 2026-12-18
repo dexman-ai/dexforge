@@ -7,7 +7,7 @@
 #   * limits.velocity / limits.effort: the URDF <limit> tags (so101_new_calib.urdf, from the
 #     CAD export). They are placeholders, NOT Feetech STS3215 ratings; replace them from the
 #     servo data sheet / measured values before commanding a real arm.
-#   * control_freq_hz, latency.*, limits.acceleration: ASSUMED simulation defaults. LeRobot
+#   * control_freq_hz, latency.*, limits.acceleration: ASSUMED defaults. LeRobot
 #     publishes no controller rate or latency for the SO-101; its client loop rate is set by the
 #     user's script. Adjust them to your setup.
 #   * gripper.* and the trailing so101: section (the jaw, motor 6): the endpoints are THIS unit's

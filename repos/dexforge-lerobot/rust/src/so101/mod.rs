@@ -17,7 +17,7 @@ pub mod model;
 pub mod vendor;
 
 /// The entry points every arm module exposes (`fk`, `solve`, `TolerancePolicy`), so generic
-/// consumers such as the simulator bindings treat this arm like the scaffolded ones. `solve`
+/// consumers such as the plugin bindings treat this arm like the scaffolded ones. `solve`
 /// ignores `allow_refinement`: the five real joints are always polished.
 pub mod ik_solver {
     use dexhal::math::Pose;

@@ -68,8 +68,6 @@ a typed command is almost never in it. Two entry points, both in `so101::model`:
   Near a joint limit the fit is clamped into the limits and the reported error says so; it does not
   search along the limit.
 
-A simulator can use `solve_nearest` for Cartesian commands, with a documented default tolerance.
-
 ## Provenance of the model
 
 `so101.urdf` is written by `tools/import_so101_description.py` from the
@@ -93,7 +91,7 @@ the measured effect of those changes is <= 1.6e-5 on FK and <= 4.3e-6 N*m on the
   assumed placeholders, never measured.
 * **Manifest values.** `limits.velocity` / `limits.effort` are the URDF's CAD placeholders
   (10 rad/s, 10 N*m), not STS3215 ratings; the control rate, latency and acceleration limit are
-  assumed simulation defaults. All are marked in `rust/manifest.yaml`. Replace them before any
+  assumed defaults. All are marked in `rust/manifest.yaml`. Replace them before any
   hardware use.
 * **Calibration.** Joint zero offsets follow LeRobot's `new_calib` convention (`lerobot-calibrate`
   writes the arm's own); nothing here measures your arm's actual kinematics, and there is no camera /
