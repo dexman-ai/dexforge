@@ -105,7 +105,8 @@ and Cartesian control are the kernel's.
 
 * **Little real-arm time.** On a real arm the driver has moved from the folded rest pose to a raised
   pose (68 deg at the shoulder lift, up to 20 deg/s) and opened and closed the empty jaw, at 100 Hz
-  with a state every cycle. Faster moves and gripping an object have not been tried.
+  with a state every cycle. It has also gripped a pen (5 N asked), lifted it, set it down 2 cm away
+  and released it. Faster moves and heavier objects have not been tried.
 * **Steady-state error.** The servos stop short of their goal, most on joints that carry weight: 2.4 deg
   at the elbow after that move. LeRobot configures them without an integral term, and the driver does
   not correct for it, so a caller that needs accuracy has to.
@@ -113,7 +114,8 @@ and Cartesian control are the kernel's.
   `gripper_has_object` is not reported. `servo_current` and `servo_load` are in the aux fields.
 * **No watchdog.** The servos have none: if commands stop, the arm holds its last target.
 * **Jaw values.** `gripper.max_width` (0.07 m), `gripper.max_force` (20 N) and the speed / force
-  ranges are assumed placeholders, never measured. The endpoint ticks in the `so101:` section are
+  ranges are assumed placeholders, never measured. The width is not to scale near closed: a pen reads
+  2.4 mm, an empty jaw 0.4 mm. The endpoint ticks in the `so101:` section are
   one arm's; `connect` uses the calibration file's travel instead, 2 % inside each end.
 * **Manifest values.** `limits.velocity` is 45 deg/s, the most the so101-hardware tools command, not
   a servo rating. `limits.effort` is the URDF's CAD placeholder; the control rate, dispatch latency
