@@ -10,10 +10,15 @@
 //! the *unmodified* upstream URDF (`codegen/generate_reference_data.py`).
 
 pub mod arm;
+#[cfg(feature = "std")]
+pub mod bus;
 pub mod convert;
 pub mod driver;
+pub mod feetech;
 pub mod generated_dynamics;
 pub mod model;
+#[cfg(feature = "std")]
+pub mod options;
 pub mod vendor;
 
 /// The entry points every arm module exposes (`fk`, `solve`, `TolerancePolicy`), so generic
@@ -50,6 +55,8 @@ pub mod ik_solver {
 pub use arm::{So101, DOF, MAX_SOLUTIONS};
 pub use convert::{GripperCounts, GripperScale, GRIPPER_HOLD};
 pub use driver::{InitError, So101Driver, MANIFEST};
+#[cfg(feature = "std")]
+pub use options::So101Options;
 pub use vendor::{GripperModel, So101Config};
 
 #[cfg(test)]

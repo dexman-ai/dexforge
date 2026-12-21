@@ -6,8 +6,9 @@ regeneration commands; this note covers the route taken and the problems met on 
 ## What was built
 
 The SO-ARM101 (Hugging Face LeRobot / TheRobotStudio SO-ARM100) is now a dexforge vendor crate,
-`dexforge-lerobot`, in the same driver format as the UR arms (model, manifest, `ArmDriver`, plugin). It has no
-hardware I/O: the real-arm tooling lives outside dexforge, in the separate `so101-hardware` repository.
+`dexforge-lerobot`, in the same driver format as the UR arms (model, manifest, `ArmDriver`, plugin). The
+driver talks to the servos itself; the port and calibration of a particular arm are passed in at load time. Camera, grasping
+and calibration tools live outside dexforge, in the separate `so101-hardware` repository.
 
 1. **Import.** `tools/import_so101_description.py` takes the pinned upstream `so101_new_calib.urdf` (Apache-2.0)
    and writes `so101.urdf` plus one decimated STL per link (`so101/meshes/`, for the viewer).
@@ -69,7 +70,7 @@ crate matches the other arms (model, driver contract, no hardware tooling).
 
 | Item | Status |
 | :--- | :--- |
-| Manifest values | `velocity` / `effort` are CAD placeholders (10 rad/s, 10 N*m), not STS3215 ratings. Rate, latency and acceleration are assumed. Replace before hardware use. |
-| Hardware I/O | `connect` / `read_states` / `write_command` return `NotSupported`; no Rust servo driver. The jaw has its conversion but nothing moves it. |
+| Manifest values | `velocity` is 45 deg/s, the most ever commanded on the real arm, not an STS3215 rating; `effort` is a CAD placeholder. Rate, dispatch latency and acceleration are assumed. |
+| Hardware I/O | The servo driver is written and tested against simulated servos; on a real arm it has done one slow move from rest to a raised pose and cycled the empty jaw. Joints stop up to 2.4 deg short of their goal. `gripper_has_object` is not reported. |
 | Jaw values | The `so101:` endpoints are one arm's calibration; width, force and speed ranges are assumed. |
 | Calibration | Zero offsets follow LeRobot's `new_calib`; nothing measures a specific arm, and there is no hand-eye calibration. |
