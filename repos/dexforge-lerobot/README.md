@@ -12,7 +12,8 @@ cargo test --manifest-path repos/dexforge-lerobot/Cargo.toml
 ## Layout
 
 One module, `so101`: a standalone **five-joint** arm (`shoulder_pan` .. `wrist_roll`; the gripper
-jaw is not part of it). `So101: ArmModel<5, 16>`, `So101Driver`, `manifest.yaml`.
+jaw is not one of the joints, the driver carries it the way the UR driver carries its gripper).
+`So101: ArmModel<5, 16>`, `So101Driver`, `manifest.yaml`.
 
 | File | What it is |
 | :--- | :--- |
@@ -20,6 +21,8 @@ jaw is not part of it). `So101: ArmModel<5, 16>`, `So101Driver`, `manifest.yaml`
 | `codegen/make_chain.py` | Writes the five-joint chain (`codegen/so101_chain.py`) from the URDF, in the layout the dynamics generator reads. |
 | `model.rs` | Hand-written: the generated functions plus numeric IK (`solve`, `solve_nearest`). |
 | `arm.rs`, `driver.rs`, `manifest.yaml` | Hand-written `ArmModel`, `So101Driver` and manifest. |
+| `vendor.rs`, `convert.rs` | The jaw, in the UR driver's gripper format (`dexforge-ur`: `ur::vendor`, `ur::convert`). `vendor.rs` parses the manifest's trailing `so101:` section (`gripper: jaw`, open / closed endpoint ticks, speed and force ranges). `convert.rs` is `GripperScale`: `gripper_width` (m) and `gripper_target_width` / speed / force <-> servo counts. `So101Driver::gripper_scale` builds it from the manifest. |
+| `feetech.rs`, `bus.rs`, `options.rs` | The servo protocol (`no_std`), the serial port, and the load-time options (see Running a real arm). |
 | `dynamics_test_data.*`, `reference_data.*` | Generated Pinocchio ground truth (see Regenerating). |
 
 ### Why the IK is numeric
@@ -66,8 +69,6 @@ a typed command is almost never in it. Two entry points, both in `so101::model`:
   Near a joint limit the fit is clamped into the limits and the reported error says so; it does not
   search along the limit.
 
-A simulator can use `solve_nearest` for Cartesian commands, with a documented default tolerance.
-
 ## Provenance of the model
 
 `so101.urdf` is written by `tools/import_so101_description.py` from the
@@ -77,16 +78,48 @@ the gripper jaw's mass is folded into `gripper_link`, and the massless `gripper_
 its all-zero inertial. The tests compare against Pinocchio on the **unmodified** upstream URDF;
 the measured effect of those changes is <= 1.6e-5 on FK and <= 4.3e-6 N*m on the dynamics.
 
+## Running a real arm
+
+The driver talks to the six Feetech STS3215 servos over their serial port (1 Mbaud). What belongs to
+one physical arm is not in this repo; the host passes it when it loads the plugin, as it passes
+`host=` to the UR plugin:
+
+```
+port=/dev/ttyACM0;calibration=/path/to/my_follower.json
+```
+
+| Key | Meaning |
+| :--- | :--- |
+| `port` | Serial port of the servo bus. `connect` needs it. |
+| `calibration` | The JSON file `lerobot-calibrate` wrote for this arm. `connect` needs it. |
+| `gripper_open_counts`, `gripper_closed_counts` | Jaw endpoints in ticks, instead of the calibrated travel. |
+| `max_step_deg` | Largest joint-target change per command (default 10); a bigger one is refused. |
+| `release_on_disconnect` | `true` switches the motors off in `disconnect`. The arm has no brakes, so it drops. Default `false`: it keeps holding. |
+
+An empty config is valid and gives the model only. `connect` refuses servos whose stored calibration
+differs from the file, or that LeRobot never configured; it writes no EEPROM. It then sets every goal
+to the present position before switching the torque on. The only motion mode is `joint_pos`; velocity
+and Cartesian control are the kernel's.
+
 ## What is not done
 
-* **Hardware I/O.** `So101Driver` has the manifest and buffer contract, but `connect`,
-  `read_states` and `write_command` return `ArmError::NotSupported`. The real arm is Feetech
-  STS3215 servos on a serial bus, normally driven from Python by LeRobot; no Rust driver exists.
-  Physics simulation is not part of dexforge.
-* **Manifest values.** `limits.velocity` / `limits.effort` are the URDF's CAD placeholders
-  (10 rad/s, 10 N*m), not STS3215 ratings; the control rate, latency and acceleration limit are
-  assumed simulation defaults. All are marked in `rust/manifest.yaml`. Replace them before any
-  hardware use.
+* **Little real-arm time.** On a real arm the driver has moved from the folded rest pose to a raised
+  pose (68 deg at the shoulder lift, up to 20 deg/s) and opened and closed the empty jaw, at 100 Hz
+  with a state every cycle. It has also gripped a pen (5 N asked), lifted it, set it down 2 cm away
+  and released it. Faster moves and heavier objects have not been tried.
+* **Steady-state error.** The servos stop short of their goal, most on joints that carry weight: 2.4 deg
+  at the elbow after that move. LeRobot configures them without an integral term, and the driver does
+  not correct for it, so a caller that needs accuracy has to.
+* **Holding an object.** The jaw closes with a capped force and stalls on what it meets, but
+  `gripper_has_object` is not reported. `servo_current` and `servo_load` are in the aux fields.
+* **No watchdog.** The servos have none: if commands stop, the arm holds its last target.
+* **Jaw values.** `gripper.max_width` (0.07 m), `gripper.max_force` (20 N) and the speed / force
+  ranges are assumed placeholders, never measured. The width is not to scale near closed: a pen reads
+  2.4 mm, an empty jaw 0.4 mm. The endpoint ticks in the `so101:` section are
+  one arm's; `connect` uses the calibration file's travel instead, 2 % inside each end.
+* **Manifest values.** `limits.velocity` is 45 deg/s, the most the so101-hardware tools command, not
+  a servo rating. `limits.effort` is the URDF's CAD placeholder; the control rate, dispatch latency
+  and acceleration limit are assumed. All are marked in `rust/manifest.yaml`.
 * **Calibration.** Joint zero offsets follow LeRobot's `new_calib` convention (`lerobot-calibrate`
   writes the arm's own); nothing here measures your arm's actual kinematics, and there is no camera /
   hand-eye calibration.
