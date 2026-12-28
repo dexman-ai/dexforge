@@ -2,6 +2,25 @@
 
 use dexhal::math::{fault_code, ArmDriver, ArmMath, CoreCommand, CoreState};
 use dexhal_plugin::Plugin;
+use std::path::{Path, PathBuf};
+
+/// The newest copy of `file` cargo built for this profile. Where it lies depends on cargo's layout: beside the test or
+/// in `deps/` (the old layout), or in this package's unit folders under `build/` (the newer build-dir layout).
+fn find_cdylib(file: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).parent()?.to_path_buf();
+    let profile = exe.ancestors().find(|d| d.parent() == Some(target.as_path())).unwrap_or(exe.parent()?);
+    let mut found: Vec<PathBuf> = exe.ancestors().flat_map(|d| [d.join(file), d.join("deps").join(file)]).collect();
+    let units = profile.join("build").join(env!("CARGO_PKG_NAME"));
+    for unit in std::fs::read_dir(units).into_iter().flatten().flatten() {
+        found.push(unit.path().join("out").join(file));
+        found.push(unit.path().join(file));
+    }
+    found
+        .into_iter()
+        .filter(|p| p.is_file())
+        .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
+}
 
 #[test]
 fn loads_through_the_plugin_abi() {
@@ -10,12 +29,7 @@ fn loads_through_the_plugin_abi() {
         std::env::consts::DLL_PREFIX,
         std::env::consts::DLL_SUFFIX
     );
-    let exe = std::env::current_exe().unwrap();
-    let path = exe
-        .ancestors()
-        .flat_map(|dir| [dir.join(&file), dir.join("deps").join(&file)])
-        .find(|p| p.is_file())
-        .expect("cargo builds the cdylib with its tests");
+    let path = find_cdylib(&file).expect("cargo builds the cdylib with its tests");
     // SAFETY: the workspace's own plugin.
     let plugin = unsafe { Plugin::load(&path) }.expect("plugin loads");
 
