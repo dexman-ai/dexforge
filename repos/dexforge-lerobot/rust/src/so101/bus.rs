@@ -1,9 +1,10 @@
 //! The servo bus: serial I/O, one exchange at a time.
 //!
 //! The bus is half duplex and the servos only answer when asked. A state sample is therefore a
-//! request plus six replies (about 1.5 ms at 1 Mbaud), and nothing else may be sent until they are
-//! in. [`Bus::poll`] collects them without blocking, so a request sent right after a command is
-//! answered by the time the kernel's next cycle reads.
+//! request plus six replies (about 1.5 ms at 1 Mbaud), and nothing may be sent while they are on
+//! the wire. [`Bus::poll`] collects them without blocking, so a request sent right after a command
+//! is answered by the time the kernel's next cycle reads. [`Bus::send_command`] never waits: inside
+//! [`REPLY_WINDOW`] it refuses, after it the wire is quiet and the command goes out at once.
 
 use std::boxed::Box;
 use std::io::{self, Read, Write};
@@ -22,6 +23,20 @@ const REPLY_TIMEOUT: f64 = 0.03;
 const READ_ATTEMPTS: usize = 3;
 /// Consecutive lost samples after which the link is reported lost.
 pub const MAX_LOST: u32 = 5;
+/// Seconds after a state request during which replies may still be on the wire: their wire time
+/// plus a margin for the USB adapter's send latency. Writing then would collide with them.
+pub const REPLY_WINDOW: f64 = 0.0035 + (STATE_REPLY_BYTES * 10) as f64 / BAUD as f64;
+/// A nonblocking read asks for a state itself only when no command came for this long: a client
+/// that streams commands gets a request with each one, and a request of the read's own would make
+/// the client's next command meet replies still on the wire.
+const STREAM_GAP: f64 = 0.05;
+/// Reads of whatever the transport already holds, after the first, in one `receive`.
+const DRAIN_READS: usize = 16;
+
+/// What [`Bus::send_command`] refuses with while replies may be on the wire. Nothing was sent; the
+/// command can be sent again about a millisecond later.
+pub const BUSY: ArmError =
+    ArmError::Fault("so101: the servos are still answering; command not sent, send it again");
 
 const IO_FAILED: ArmError = ArmError::Fault("so101: serial I/O failed (unplugged?)");
 
@@ -91,8 +106,9 @@ struct Exchange {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample {
     pub servos: [StateBlock; SERVOS],
-    /// Host time the replies were on the wire. They can wait in the OS buffer until the next cycle,
-    /// so this is worked out from the request, not taken when they are read.
+    /// Host time the read that completed the sample returned: it includes the transport's latency
+    /// and the wait for that read (`CoreState::receive_time`). The positions are older, from about
+    /// a millisecond after the request.
     pub time: f64,
 }
 
@@ -107,6 +123,10 @@ pub struct Bus {
     /// Samples lost in a row, and since `connect`.
     lost_in_a_row: u32,
     lost_total: u64,
+    /// `lost_total` when the link was last reported lost.
+    reported_lost: u64,
+    /// Host time of the last command sent.
+    last_command: f64,
 }
 
 impl Bus {
@@ -120,6 +140,8 @@ impl Bus {
             ready: None,
             lost_in_a_row: 0,
             lost_total: 0,
+            reported_lost: 0,
+            last_command: f64::NEG_INFINITY,
         };
         bus.reset_input()?;
         Ok(bus)
@@ -142,6 +164,21 @@ impl Bus {
     /// Samples lost since `connect`.
     pub fn lost_total(&self) -> u64 {
         self.lost_total
+    }
+
+    /// Whether the link is lost ([`MAX_LOST`] samples in a row) with a loss not reported yet. A
+    /// loss counts wherever it was found, so a client that reads and writes in turn sees it too.
+    pub fn take_loss_report(&mut self) -> bool {
+        let report = self.lost_in_a_row >= MAX_LOST && self.lost_total != self.reported_lost;
+        if report {
+            self.reported_lost = self.lost_total;
+        }
+        report
+    }
+
+    /// Whether a command came within [`STREAM_GAP`].
+    pub fn streaming(&self) -> bool {
+        self.now() - self.last_command < STREAM_GAP
     }
 
     pub fn is_idle(&self) -> bool {
@@ -179,14 +216,41 @@ impl Bus {
         Ok(())
     }
 
-    /// Take in what has arrived, waiting up to `wait` seconds for the first bytes.
+    /// Send a command, without waiting. Replies still on the wire ([`REPLY_WINDOW`]): refused with
+    /// [`BUSY`]. An exchange past that window stays open for [`poll`](Self::poll) to complete or
+    /// expire, and the command goes out without a state request; otherwise one goes with it.
+    pub fn send_command(&mut self, out: &mut Outgoing) -> Result<(), ArmError> {
+        let now = self.now();
+        match &self.exchange {
+            Some(x) if now - x.sent < REPLY_WINDOW => return Err(BUSY),
+            Some(_) => self.send(out)?,
+            None => self.send_and_request(out)?,
+        }
+        self.last_command = now;
+        Ok(())
+    }
+
+    /// Take in what has arrived, waiting up to `wait` seconds for the first bytes, then everything
+    /// the transport already holds (a read can return part of it).
     fn receive(&mut self, wait: f64) -> Result<(), ArmError> {
-        let timeout = Duration::from_secs_f64(wait.clamp(0.0, REPLY_TIMEOUT));
-        let n = self
-            .port
-            .receive(&mut self.rx[self.rx_len..], timeout)
-            .map_err(|_| IO_FAILED)?;
-        self.rx_len += n;
+        let mut timeout = Duration::from_secs_f64(wait.clamp(0.0, REPLY_TIMEOUT));
+        for _ in 0..=DRAIN_READS {
+            let n = self
+                .port
+                .receive(&mut self.rx[self.rx_len..], timeout)
+                .map_err(|_| IO_FAILED)?;
+            if n == 0 {
+                break;
+            }
+            self.rx_len += n;
+            self.parse();
+            timeout = Duration::ZERO;
+        }
+        Ok(())
+    }
+
+    /// Hand the complete frames in `rx` to the open exchange.
+    fn parse(&mut self) {
         let mut used = 0;
         loop {
             let (n, frame) = next_frame(&self.rx[used..self.rx_len]);
@@ -206,7 +270,6 @@ impl Bus {
         if self.rx_len == self.rx.len() {
             self.rx_len = 0; // junk only
         }
-        Ok(())
     }
 
     fn complete(&mut self) -> Option<Exchange> {
@@ -229,14 +292,13 @@ impl Bus {
         }
         self.receive(wait)?;
         if let Some(x) = self.complete() {
-            let on_wire = (STATE_REPLY_BYTES * 10) as f64 / BAUD as f64;
             let mut servos = [StateBlock::default(); SERVOS];
             for (s, b) in servos.iter_mut().zip(&x.blocks) {
                 *s = StateBlock::decode(b);
             }
             self.ready = Some(Sample {
                 servos,
-                time: (x.sent + on_wire).min(self.now()),
+                time: self.now(),
             });
             self.lost_in_a_row = 0;
         } else if self.expired() {
@@ -248,8 +310,8 @@ impl Bus {
         Ok(())
     }
 
-    /// Finish the open exchange so the bus is free to write. Replies are normally in already; a
-    /// missing one costs at most [`REPLY_TIMEOUT`].
+    /// Finish the open exchange so the bus is free, waiting up to [`REPLY_TIMEOUT`] (`connect` and
+    /// `disconnect` only; commands use [`send_command`](Self::send_command)).
     pub fn settle(&mut self) -> Result<(), ArmError> {
         while self.exchange.is_some() {
             self.poll(0.002)?;
