@@ -11,11 +11,12 @@ These are produced:
 
 * ``repos/dexforge-lerobot/rust/src/so101/so101.urdf``: the five-joint arm
   (``shoulder_pan``, ``shoulder_lift``, ``elbow_flex``, ``wrist_flex``, ``wrist_roll``) with
-  the gripper jaw folded into ``gripper_link``; the arm the simulator and driver expose.
+  the gripper jaw folded into ``gripper_link``; the arm the model and driver expose.
 * ``repos/dexforge-lerobot/rust/src/so101/codegen/so101_new_calib.urdf``: the
   unmodified upstream URDF, kept as the independent reference for the Pinocchio tests
   (which therefore include the effect of every change below).
-* ``so101/meshes/<link>.stl``: one decimated STL per link for the simulator.
+* ``so101/meshes/<link>.stl``: one decimated STL per link for the viewer
+  (``tools/visualize_ik.py``).
 
 Deliberate changes from upstream's file (each one measured by the tests, not silent):
 
@@ -38,7 +39,7 @@ Deliberate changes from upstream's file (each one measured by the tests, not sil
 * **Meshes.** All of a link's visual STLs (and the jaw's, for ``gripper_link``) are placed
   by their visual origins, merged into one STL per link and decimated by vertex clustering
   (``MESH_CELL``). The URDF mesh elements therefore have no origin. Collision elements are
-  dropped (the simulator does not collide).
+  dropped (the viewer does not need them).
 
 Not provided by upstream: joint acceleration limits, a motor / actuator model, joint damping
 or friction. The URDF's ``effort`` and ``velocity`` limits (10 and 10) are placeholders from
@@ -77,7 +78,7 @@ MESH_REF = "meshes"  # URDF mesh paths are relative to the URDF
 
 RPY_SNAP = 1e-4  # rad: upstream rounds angles to 5 digits (pi/2 -> 1.5708 is off by 3.7e-6)
 XYZ_SNAP = 1e-7  # m
-MESH_CELL = 0.0012  # m: vertex-clustering cell for the simulator meshes
+MESH_CELL = 0.0012  # m: vertex-clustering cell for the viewer meshes
 HALF_PI = math.pi / 2
 
 JAW_JOINT = "gripper"  # upstream's name for the jaw joint

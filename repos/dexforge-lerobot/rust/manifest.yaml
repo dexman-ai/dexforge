@@ -1,30 +1,40 @@
 # Manifest of the five-joint SO-ARM101 (`So101`, vendor "lerobot").
 #
-# Loaded by `So101Driver::new()` through `ArmManifest::from_text::<So101, 5, 16>`.
+# Loaded by `So101Driver::new()`: the dexhal part through `ArmManifest::from_text::<So101, 5, 16>`,
+# the trailing `so101:` section (the jaw) through `src/so101/vendor.rs`.
 #
 # PROVENANCE OF THE VALUES (read before using on hardware):
-#   * limits.velocity / limits.effort: the URDF <limit> tags (so101_new_calib.urdf, from the
-#     CAD export). They are placeholders, NOT Feetech STS3215 ratings; replace them from the
-#     servo data sheet / measured values before commanding a real arm.
-#   * control_freq_hz, latency.*, limits.acceleration: ASSUMED simulation defaults. LeRobot
+#   * limits.velocity: 45 deg/s, the most the so101-hardware tools ever command. Not a rating: the
+#     servos are faster, and nothing faster has been tried.
+#   * limits.effort: the URDF <limit> tag (so101_new_calib.urdf, from the CAD export), a
+#     placeholder, NOT the Feetech STS3215 rating. The driver does not use it.
+#   * control_freq_hz, latency.*, limits.acceleration: ASSUMED defaults. LeRobot
 #     publishes no controller rate or latency for the SO-101; its client loop rate is set by the
 #     user's script. Adjust them to your setup.
-#   * control_modes: what this driver accepts. The servos natively execute joint position
-#     targets; joint_vel and cartesian_pose are realised on the host (integrating the velocity,
-#     and the numeric IK `Arm::ik_one`) before joint positions are sent.
+#   * gripper.* and the trailing so101: section (the jaw, motor 6): the endpoints are THIS unit's
+#     (LeRobot calibration `my_follower`: range 1870..3357 ticks; jaw open 97.8 and closed 2.0 on
+#     LeRobot's 0..100 scale, as in so101-hardware's gripper.json: 1870 + 0.978 * 1487 = 3324 and
+#     1870 + 0.02 * 1487 = 1900). Another arm has its own calibration range, so redo them with its
+#     own `measure` before using them, or pass `gripper_open_counts` / `gripper_closed_counts` in the
+#     plugin's config. gripper.max_width, gripper.max_force and the speed / force
+#     ranges are ASSUMED placeholders, not measured: they only set the scale of the contract's
+#     gripper_width (m), gripper_max_force (N) and gripper_target_speed (m/s).
+#   * control_modes: what this driver accepts. The servos execute joint position targets; a driver
+#     runs no kinematics and integrates nothing, so velocity and Cartesian control are the kernel's
+#     to turn into joint positions.
 
 driver: so101                 # must equal So101::NAME
 version: "0.5"
 control_freq_hz: 100          # ASSUMED
-control_modes: [joint_pos, joint_vel, cartesian_pose]
+control_modes: [joint_pos]
 realtime: false
 
 latency:
-  state_staleness_cycles: 1   # ASSUMED
+  state_staleness_cycles: 1   # the state is requested right after each command and read on the next cycle
   command_dispatch_cycles: 1  # ASSUMED
 
 limits:
-  velocity: [10.0, 10.0, 10.0, 10.0, 10.0]       # rad/s  (URDF <limit velocity>, CAD placeholder)
+  velocity: [0.785, 0.785, 0.785, 0.785, 0.785]  # rad/s (45 deg/s, see above)
   acceleration: [20.0, 20.0, 20.0, 20.0, 20.0]   # rad/s^2 (ASSUMED)
   effort: [10.0, 10.0, 10.0, 10.0, 10.0]         # N*m    (URDF <limit effort>, CAD placeholder)
 
@@ -33,7 +43,11 @@ has_static_inertials: true
 sensing:
   torque: false
   wrench: false
-  gripper: false              # the jaw is a separate actuator and is not part of this arm
+  gripper: true               # the jaw (motor 6) is on the arm's own bus; it is not one of the five joints
+
+gripper:                      # integrated gripper range; the so101: section below says which one
+  max_width: 0.07             # m  ASSUMED: tip-to-tip opening at the open endpoint, measure it
+  max_force: 20.0             # N  ASSUMED
 
 native:
   cartesian_impedance: false
@@ -46,3 +60,22 @@ native:
   gravity_compensation: false
   realtime_mode_switch: false
   nullspace_posture: false
+
+aux:                          # per servo, in bus order (five joints, then the jaw)
+  - name: servo_temperature   # deg C
+    count: 6
+  - name: servo_status        # fault bits: 0 voltage, 1 angle sensor, 2 overheat, 3 over-current, 5 overload
+    count: 6
+  - name: servo_current       # A
+    count: 6
+  - name: servo_load          # motor duty, -1..1 (not a torque)
+    count: 6
+
+# Vendor section: it must stay the LAST top-level key (dexhal rejects unknown keys, so
+# `split_manifest` in src/so101/vendor.rs cuts it off before the text reaches dexhal).
+so101:
+  gripper: jaw                # the SO-101's own jaw, Feetech STS3215, motor 6
+  gripper_open_counts: 3324   # raw position ticks of the open and closed endpoints; closing is DOWN the scale
+  gripper_closed_counts: 1900
+  gripper_speed_range: [0.005, 0.06]   # m/s mapped to counts 0-255 (ASSUMED; so101-hardware closes at 15 % and opens at 30 % of the travel per second)
+  gripper_force_range: [2.0, 20.0]     # N mapped to counts 0-255 (ASSUMED)
