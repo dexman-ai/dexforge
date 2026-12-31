@@ -1,0 +1,4 @@
+[workspace]
+members = ["rust", "plugins/a0509"]
+resolver = "2"
+

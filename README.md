@@ -36,6 +36,7 @@ IK cells are **mean (max) µs / coverage %**, where coverage is the share of tar
 | **UR5** | `dexforge-ur-core` | 6 | Closed-form 6R (`ikgeo.three_parallel`, SP6) | 16 | 11.05 (53.10) / 100.0% | 1.87 (10.07) / 100.0% | 1.92 (14.14) / 100.0% | 0.37 | 0.38 |
 | **UR3e** | `dexforge-ur-core` | 6 | Closed-form 6R (`ikgeo.three_parallel`, SP6) | 16 | 13.40 (60.69) / 100.0% | 1.99 (6.85) / 100.0% | 2.03 (59.03) / 100.0% | 0.37 | 0.37 |
 | **Unitree Z1** | `dexforge-unitree-core` | 6 | Closed-form 6R (`ikgeo.three_parallel`, SP6) | 16 | 16.58 (42.37) / 100.0% | 1.69 (6.45) / 100.0% | 1.70 (28.92) / 100.0% | 0.35 | 0.34 |
+| **Doosan A0509** | `dexforge-doosan-core` | 6 | Closed-form 6R (`ikgeo.spherical_two_parallel`, Puma-class) | 16 | 2.59 (1.70) / 100.0% | 2.27 (7.34) / 100.0% | 2.20 (66.72) / 100.0% | 0.44 | 0.44 |
 | **AgileX Piper** | `dexforge-agilex-core` | 6 | General 6R (`ikgeo.general_6r`, Raghavan-Roth) | 16 | 47.17 (156.26) / 100.0% | 2.42 (7.14) / 100.0% | 2.40 (10.12) / 100.0% | 0.57 | 0.57 |
 | **Franka Panda** | `dexforge-franka-core` | 7 | Joint-lock 7R (`jointlock.seven_r`, SP6 inner) | 128 | 169.88 (231.09) / 99.4% | 2.50 (26.15) / 100.0% | 2.39 (17.12) / 99.3% | 0.64 | 0.63 |
 | **UFactory xArm7** | `dexforge-ufactory-core` | 7 | Joint-lock 7R (`jointlock.seven_r`, SP6 inner) | 128 | 155.62 (215.21) / 99.5% | 2.49 (36.86) / 99.8% | 2.35 (48.71) / 99.5% | 0.69 | 0.69 |

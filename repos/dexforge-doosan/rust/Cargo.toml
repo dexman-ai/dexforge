@@ -1,0 +1,28 @@
+[package]
+name = "dexforge-doosan-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Doosan arm drivers for dexhal."
+license = "BSD-3-Clause"
+
+[lib]
+name = "dexforge_doosan_core"
+path = "src/lib.rs"
+
+[features]
+default = ["std"]
+# Host I/O (sockets, vendor SDKs) in `drivers/<arm>/driver.rs`.
+std = []
+# `dexhal_plugin::PluginDriver` for every driver (used by the `plugins/<arm>` cdylibs).
+plugin = ["std", "dep:dexhal-plugin"]
+
+[dependencies]
+dexhal = { path = "../../../dexhal" }
+dexhal-plugin = { path = "../../../dexhal/plugin", optional = true }
+libm = "0.2"
+
+[dependencies.nalgebra]
+version = "0.33"
+default-features = false
+features = ["libm"]

@@ -28,6 +28,7 @@ jobs:
           - dexforge-flexiv
           - dexforge-unitree
           - dexforge-lerobot
+          - dexforge-doosan
     steps:
       - uses: actions/checkout@v4
 

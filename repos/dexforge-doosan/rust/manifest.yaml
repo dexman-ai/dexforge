@@ -1,0 +1,47 @@
+# Manifest of the A0509 (`A0509`, vendor "doosan").
+#
+# Loaded by `A0509Driver::new()` through
+# `ArmManifest::from_text::<A0509, 6, 16>`; see
+# dexhal/examples/manifest.yaml for every key. Scaffolded by
+# codegen/scaffold.py: `limits.velocity` / `limits.effort` come from the URDF
+# <limit> tags (Doosan's dsr_description2, see a0509.urdf).
+#
+# PROVISIONAL: the hardware I/O is not written yet (driver.rs). The rate, control
+# modes and latency below are the intended real-time external control path
+# (DRFL RT: servoj_rt / speedj_rt over UDP at 1 kHz) and must be confirmed against
+# the controller firmware and measured on the arm before they are relied on.
+
+driver: a0509               # must equal A0509::NAME
+version: "0.5"
+control_freq_hz: 1000         # PROVISIONAL: DRFL real-time control cycle (1 ms)
+control_modes: [joint_pos, joint_vel]   # PROVISIONAL: servoj_rt, speedj_rt
+realtime: true
+
+latency:
+  state_staleness_cycles: 1   # PROVISIONAL: measure on the arm
+  command_dispatch_cycles: 1  # PROVISIONAL: measure on the arm
+  timing: state_paced         # the controller samples commands on its fixed cycle
+
+limits:
+  velocity: [3.1416, 3.1416, 3.1416, 6.2832, 6.2832, 6.2832]   # rad/s  (URDF <limit velocity>: 180 / 360 deg/s)
+  acceleration: [15.0, 15.0, 15.0, 15.0, 15.0, 15.0]   # rad/s^2  (placeholder, as for UR: not in Doosan's description)
+  effort: [194.0, 194.0, 163.0, 50.0, 50.0, 50.0]   # N*m  (URDF <limit effort>)
+
+has_static_inertials: true
+
+sensing:
+  torque: false               # the A-series has no joint torque sensors
+  wrench: false               # the A0509s flange sensor is not modelled yet
+  gripper: false
+
+native:
+  cartesian_impedance: false
+  cartesian_admittance: false
+  joint_impedance: false
+  contact_detection: false
+  reflexes: false
+  payload: false
+  tcp_offset: false
+  gravity_compensation: false
+  realtime_mode_switch: false
+  nullspace_posture: false
